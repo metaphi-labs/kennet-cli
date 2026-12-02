@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from metaphi import codebase_reading as reading
+from metaphi import codebase_selection as selection
 from metaphi import codebase_setup, live
 from metaphi import codeval_extract as extract
 from metaphi.codebase_setup import Recipe, Shell, allowed
@@ -377,8 +378,12 @@ def _ran_side(
         )
     else:
         build = f"({recipe.setup or 'true'}) && ({extract.structured(recipe.build or 'true')})"
-    test = plan.test if plan.test is not None else extract.structured(recipe.test)
     tests = env.get("KENNET_TESTS", "")
+    if plan.test is not None:
+        test, mode = plan.test, None
+    else:
+        narrowed = selection.narrowed(recipe.test, tests.split("\n"), shell.src) if tests else None
+        test, mode = extract.structured(narrowed or recipe.test), "selected" if narrowed else "full"
     side: dict[str, Any] = {"tests": []}
     seconds = plan.run_minutes * 60
 
@@ -440,7 +445,8 @@ def _ran_side(
         except (shutil.Error, OSError):
             pass
         cases = {**(_junit(junit) or {}), **extract.junit_files(extract.reports(shell.src, since))}
-        side["tests"].append(_tested(code, took, cases, path, _found(path, junit, shell.src, since), seconds))
+        ran = _tested(code, took, cases, path, _found(path, junit, shell.src, since), seconds)
+        side["tests"].append({**ran, "selection": mode} if mode else ran)
         shown(f"test {n + 1}", code, path)
         if measure is not None and n == 0:
             shell.extra = {}
