@@ -510,34 +510,10 @@ IN_USE = frozenset(["key_mismatch", "profile_mismatch", "superseded", "batch_ans
 
 
 def _codeval_state(run: str, got: dict[str, Any]) -> dict[str, Any]:
-    """A run's state from GET, in the terms a filing answers in, with its outcome where the service says it."""
-    said = {"outcome": got["outcome"]} if got.get("outcome") in OUTCOMES else {}
+    """A run's state from GET, in the terms a filing answers in."""
     if got.get("state") == "declined":
-        return {"run": run, "decision": "decline", **said}
-    return {"run": run, **said, **({"done": True} if got.get("state") == "done" else {"next": got.get("next")})}
-
-
-# A run's outcome as the owner reads it (GET /codeval/<run> `outcome`); a service that does not say it yet says nothing.
-OUTCOMES = {
-    "measuring": None,
-    "in_review": "In review \u00b7 we'll email you",
-    "declined": "Declined \u00b7 see your email",
-    "offer_sent": "Offer sent \u00b7 see your email",
-}
-
-
-def _outcome(run: object) -> str | None:
-    """The run's outcome from the service, or None when it cannot be read or is not said."""
-    from metaphi import codeval
-
-    if not isinstance(run, str):
-        return None
-    try:
-        got = codeval.glance(run)
-    except Exception:  # noqa: BLE001  status reads it when it can; nothing depends on it
-        return None
-    outcome = got.get("outcome")
-    return outcome if outcome in OUTCOMES else None
+        return {"run": run, "decision": "decline"}
+    return {"run": run, **({"done": True} if got.get("state") == "done" else {"next": got.get("next")})}
 
 
 def _outlive_terminal() -> None:
@@ -608,8 +584,6 @@ def _in_flight(home: Path) -> tuple[dict[str, Any], list[str]]:
         "last": st.get("last"),
         "log": job.get("log"),
     }
-    if outcome := _outcome(st.get("run")):
-        row["outcome"] = outcome
     parts = [f"batch {st['batch']}"] if st.get("batch") else []
     if isinstance(st.get("hours_left"), (int, float)):
         parts.append(f"{codebase_hours(float(st['hours_left']))} of build and test time left")
@@ -618,8 +592,6 @@ def _in_flight(home: Path) -> tuple[dict[str, Any], list[str]]:
     if st.get("last"):
         line += f"; last: {st['last']}"
     lines = [line + "."]
-    if OUTCOMES.get(outcome or ""):
-        lines.append(f"  {OUTCOMES[outcome]}")
     if job.get("log"):
         lines.append(f"  Log: {job['log']}")
     lines.append(f"  Stop: {shlex.join(['kennet', 'codeval', 'stop', job.get('given') or '.'])}")
@@ -822,10 +794,6 @@ def _codeval_one(
         )
         say(f"Exactly what was sent: {row['sent']}")
         state = "done" if got.get("done") else "sent"
-    if got is not None and (outcome := got.get("outcome")) in OUTCOMES:
-        row["outcome"] = outcome
-        if OUTCOMES[outcome]:
-            say(OUTCOMES[outcome])
     codeval_runs.keep_status(local.home, state=state, last=f"{state} at {_clock()}")
     out.append({**row, "state": state})
     (local.home / codeval_runs.JOB).unlink(missing_ok=True)

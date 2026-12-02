@@ -484,8 +484,7 @@ the platform's service manager: a launchd agent in `~/Library/LaunchAgents` on m
 (lingering is turned on for the user so it outlives the login), else a detached process. The job is the same command
 with `--wait`; it outlives the terminal, sleep and a reboot (launchd starts it again at login, systemd at boot), and
 removes itself when the run ends. Its log is `logs/background.log` in the clone's state folder. Run `kennet codeval`
-again while it runs and it prints where it stands, with the outcome once Metaphi AI says it (in review, declined,
-offer sent; `--json`: the same as JSON), and starts nothing. `kennet codeval
+again while it runs and it prints where it stands (`--json`: the same as JSON) and starts nothing. `kennet codeval
 stop` stops it: what is running ends, and its containers and networks are removed. `--wait` keeps the whole run in
 the foreground, for CI and scripts; Ctrl-C or SIGTERM stops it the same way.
 
