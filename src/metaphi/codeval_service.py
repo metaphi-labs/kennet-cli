@@ -74,8 +74,8 @@ def program() -> list[str]:
     return [sys.executable, "-m", "metaphi"]
 
 
-def command(home: Path, given: str, run_command: str | None) -> list[str]:
-    words = [*program(), "codeval", given, "--wait", "--background", str(home)]
+def command(home: Path, given: str, run_command: str | None, test: bool = False) -> list[str]:
+    words = [*program(), "codeval", given, "--wait", "--background", str(home), *(["--test"] if test else [])]
     return words + (["--", run_command] if run_command else [])
 
 
@@ -246,9 +246,11 @@ def _process(home: Path, argv: list[str]) -> None:
         )
 
 
-def start(home: Path, given: str, label: str, run_command: str | None, say: Callable[[str], None] = print) -> str:
+def start(
+    home: Path, given: str, label: str, run_command: str | None, say: Callable[[str], None] = print, test: bool = False
+) -> str:
     """Start the job that measures this clone; answers how it runs: launchd, systemd or process."""
-    argv = command(home, given, run_command)
+    argv = command(home, given, run_command, test)
     log(home).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     (home / codeval_runs.STOPPING).unlink(missing_ok=True)
     codeval_runs.keep_job(home, given=given, name=label, log=str(log(home)), started=time.time(), pid=None)

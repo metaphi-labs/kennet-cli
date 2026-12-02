@@ -1174,7 +1174,8 @@ class Local:
 
     def __init__(self, name: str, given: str, path: Path, roots: list[str]):
         self.name, self.given, self.path, self.roots = name, given, path, roots
-        self.home = codeval_runs.home(roots, given if is_url(given) else str(path))
+        where = given if is_url(given) else str(path)
+        self.home = codeval_runs.home(roots, f"test:{where}" if test_key else where)
         self.key = codeval_runs.repo_key(codeval_runs.repo_home(roots))
         self.kept: dict[str, Any] = {}
 
@@ -1349,10 +1350,11 @@ def too_slow(results: dict[str, Any]) -> bool:
 
 say: Callable[[str], None] | None = None
 stream: IO[str] | None = None
+test_key = False  # a trial run on the organization's test key: measured in full, kept apart from live
 
 
 def _call(method: str, path: str, sleep: Callable[[float], None], answered: bool = True, **kw: Any) -> dict[str, Any]:
-    with api.client(api.key(None, False)) as h:
+    with api.client(api.key(None, test_key)) as h:
         tries = 0
         while True:
             try:
@@ -1452,7 +1454,7 @@ def key_ready(sleep: Callable[[float], None] = time.sleep) -> None:
     said = cfg.get("no_api_key")
     if cfg.get("no_api_key_code") == "codeval_not_open" and said and not config.api_key(None, False):
         raise not_open(said)
-    key = api.key(None, False)
+    key = api.key(None, test_key)
     if key == cfg.get("api_key") and cfg.get("api_key_from") == "login" and isinstance(cfg.get("scopes"), list):
         if SCOPE in cfg["scopes"]:
             return

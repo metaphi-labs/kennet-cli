@@ -513,6 +513,11 @@ def codebase_hours(h: float) -> str:
 # The one thing the owner is told of the outcome, accepted or declined alike: Metaphi AI follows up by email.
 RECEIVED = "We have received your data profile. Please expect to hear back within 48 hours."
 
+
+def _received(a: argparse.Namespace) -> str:
+    return " as a test run." if a.test else ". " + RECEIVED
+
+
 IN_USE = frozenset(["key_mismatch", "profile_mismatch", "superseded", "batch_answered"])
 
 
@@ -634,6 +639,7 @@ def cmd_codeval(a: argparse.Namespace) -> int | None:
 
     if a.stop:
         return _codeval_stop(a)
+    codeval.test_key = a.test
     say = _progress(a)
     stream = sys.stderr if a.json else sys.stdout
     paths = codeval.repositories(a.paths or ["."])
@@ -772,8 +778,8 @@ def _codeval_one(
         codeval_runs.keep_status(local.home, state="measuring", run=run, error=None)
         if isinstance(got.get("next"), dict) and not a.wait:
             held.close()  # the job takes the lock itself
-            codeval_service.start(local.home, given, local.name, a.run_command, say)
-            say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run}). " + RECEIVED)
+            codeval_service.start(local.home, given, local.name, a.run_command, say, a.test)
+            say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run})" + _received(a))
             if _live_view(a, stream):
                 watching.append(local.home)
             else:
@@ -804,7 +810,7 @@ def _codeval_one(
             raise errors.APIError(
                 "the service answered with neither instructions nor done", code="unavailable", retryable=True
             )
-        say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run}). " + RECEIVED)
+        say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run})" + _received(a))
         state = "done" if got.get("done") or got.get("decision") == "decline" else "sent"
     codeval_runs.keep_status(local.home, state=state, last=f"{state} at {_clock()}")
     out.append({**row, "state": state})
@@ -1825,7 +1831,6 @@ CODEVAL_GONE = {
     "--detach": "it runs in the background already; --wait keeps it in this terminal",
     "--deep": "no model sets up the build: give the command after --",
     "--build": "give the command that builds and tests after --: kennet codeval <paths> -- '<command>'",
-    "--test": "give the command that builds and tests after --: kennet codeval <paths> -- '<command>'",
     "--worker": "it runs in this process",
 }
 
@@ -2197,6 +2202,11 @@ def parser() -> argparse.ArgumentParser:
         "--wait",
         action="store_true",
         help="measure in this terminal until the run ends, for CI and scripts (default: in the background)",
+    )
+    s.add_argument(
+        "--test",
+        action="store_true",
+        help="a trial run on the test key: any repository, public ones included, measured in full and not reviewed",
     )
     s.add_argument("--stop", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--background", metavar="<state>", help=argparse.SUPPRESS)  # the job itself: its clone's state

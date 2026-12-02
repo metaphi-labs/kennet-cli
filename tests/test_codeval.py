@@ -9,7 +9,7 @@ import httpx
 import pytest
 import respx
 
-from metaphi import accounts, cli, codebase_checks, codeval, codeval_runs, config, errors
+from metaphi import accounts, cli, codebase_checks, codeval, codeval_runs, codeval_service, config, errors
 from metaphi import codeval_extract as extract
 from metaphi import codeval_schema as schema
 
@@ -1043,6 +1043,18 @@ def test_a_batch_larger_than_results_can_answer_is_refused(tested, tmp_path, cap
     results = respx.post(f"{API}/codeval/cv_1/results").respond(json={"done": True})
     assert cli.main(["codeval", "--wait", str(tested), "--json", "--", _command(tmp_path)]) != 0
     assert not results.called
+
+
+@respx.mock
+def test_a_test_run_goes_on_the_test_key_and_is_said_as_one(tested, tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("METAPHI_API_KEY", raising=False)
+    _signed_in()
+    config.save({**config.load(), "api_key": "mai_sk_live", "test_api_key": "mai_sk_test_1"})
+    posted = respx.post(f"{API}/codeval").respond(json={"run": "cv_2", "object": "codeval", "decision": "decline"})
+    assert cli.main(["codeval", "--test", "--wait", str(tested), "--", "exit 9"]) == 0
+    assert posted.calls.last.request.headers["authorization"] == "Bearer mai_sk_test_1"
+    assert "Sent falcon_calc (cv_2) as a test run." in capsys.readouterr().out
+    assert codeval_service.command(tmp_path, "/r/core", None, test=True)[-1] == "--test"
 
 
 @respx.mock
