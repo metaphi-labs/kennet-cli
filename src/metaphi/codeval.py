@@ -283,6 +283,8 @@ _FIXED = (
     "i18n.logOutputEncoding=UTF-8",
 )
 
+CLI = re.match(r"\d+\.\d+(?:\.\d+)?", __version__).group(0)  # the numeric release this build is on, as sent
+
 
 class Unreadable(Exception):
     pass
@@ -1055,7 +1057,7 @@ def compute(repo: Path, key: bytes, keep: dict | None = None, at: str = "HEAD") 
         )
     return {
         "schema": PROFILE,
-        "cli": __version__,
+        "cli": CLI,
         "key_id": key_id(key),
         "tip": tip,
         "roots": _text(repo, "rev-list", "--max-parents=0", at).split()[:64],
@@ -1917,7 +1919,7 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
 
     out: dict[str, Any] = {
         "schema": RESULTS,
-        "cli": __version__,
+        "cli": CLI,
         "key_id": key_id(local.key),
         "rules": extract.rules_hash(),
         "batch": nxt["batch"],
