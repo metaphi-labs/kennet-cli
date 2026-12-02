@@ -53,7 +53,7 @@ class Steps:
                     self.path.parent.mkdir(parents=True, exist_ok=True)
                     with self.path.open("a") as f:
                         f.write(
-                            json.dumps({"step": name, "seconds": round(took, 3), "at": round(time.time(), 3), **seen})
+                            json.dumps({**seen, "step": name, "seconds": round(took, 3), "time": round(time.time(), 3)})
                             + "\n"
                         )
 
