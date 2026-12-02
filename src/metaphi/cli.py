@@ -783,7 +783,7 @@ def _codeval_one(
         codeval_runs.keep_status(local.home, state="measuring", run=run, error=None)
         if isinstance(got.get("next"), dict) and not a.wait:
             held.close()  # the job takes the lock itself
-            codeval_service.start(local.home, given, local.name, a.run_command)
+            codeval_service.start(local.home, given, local.name, a.run_command, say)
             say(
                 f"Measuring {local.name} in the background; Metaphi AI emails you the outcome. "
                 "`kennet codeval` shows status."

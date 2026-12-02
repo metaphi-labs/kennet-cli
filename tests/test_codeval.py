@@ -1846,6 +1846,20 @@ def test_the_job_is_the_foreground_command_and_carries_no_credential(tmp_path, m
     assert "Restart=no" in unit and "WantedBy=default.target" in unit and "mai_sk_" not in unit
 
 
+def test_turning_on_linger_is_said_in_one_line(monkeypatch):
+    from metaphi import codeval_service
+
+    ran = []
+    monkeypatch.setattr(codeval_service, "_quiet", lambda argv, timeout=60: ran.append(argv) or None)
+    monkeypatch.setattr(codeval_service, "_ok", lambda argv, timeout=60: ran.append(argv) or True)
+    monkeypatch.setattr("getpass.getuser", lambda: "sam")
+    said = []
+    assert codeval_service._lingers(said.append)
+    assert ["loginctl", "enable-linger", "sam"] in ran
+    line = "Turned on systemd linger for sam so the measurement survives logout and reboot"
+    assert said == [line + " (loginctl disable-linger turns it off)."]
+
+
 @respx.mock
 def test_sigterm_ends_the_unit_running_and_starts_no_other(tested, tmp_path, capsys):
     import os

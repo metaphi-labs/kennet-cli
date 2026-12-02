@@ -165,7 +165,7 @@ def _no_service(monkeypatch):
 
     started: list[list[str]] = []
     monkeypatch.setattr(codeval_service, "_launchd", lambda home, argv: False)
-    monkeypatch.setattr(codeval_service, "_systemd", lambda home, argv, label: False)
+    monkeypatch.setattr(codeval_service, "_systemd", lambda home, argv, label, say: False)
     monkeypatch.setattr(codeval_service, "_process", lambda home, argv: started.append(argv))
     monkeypatch.setattr(codeval_service, "remove", lambda home, own=False: None)
     return started

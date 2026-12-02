@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from metaphi import codebase_setup, codeval_runs
@@ -183,7 +184,15 @@ def unit(home: Path, argv: list[str], label: str) -> str:
     return "\n".join(lines)
 
 
-def _lingers() -> bool:
+def lingered(user: str) -> str:
+    """What is said when lingering is turned on for `user`."""
+    return (
+        f"Turned on systemd linger for {user} so the measurement survives logout and reboot "
+        "(loginctl disable-linger turns it off)."
+    )
+
+
+def _lingers(say: Callable[[str], None]) -> bool:
     """Whether this user's services outlive their logins and start at boot; turned on for this user when it is not
     (as rootless Docker and Podman do), which logind allows a user for themselves."""
     import getpass
@@ -192,13 +201,16 @@ def _lingers() -> bool:
     got = _quiet(["loginctl", "show-user", user, "--property=Linger", "--value"])
     if got is not None and got.stdout.strip() == "yes":
         return True
-    return _ok(["loginctl", "enable-linger", user])
+    if not _ok(["loginctl", "enable-linger", user]):
+        return False
+    say(lingered(user))
+    return True
 
 
-def _systemd(home: Path, argv: list[str], label: str) -> bool:
+def _systemd(home: Path, argv: list[str], label: str, say: Callable[[str], None]) -> bool:
     if not sys.platform.startswith("linux") or not shutil.which("systemctl") or not shutil.which("loginctl"):
         return False
-    if not _ok(["systemctl", "--user", "show-environment"]) or not _lingers():
+    if not _ok(["systemctl", "--user", "show-environment"]) or not _lingers(say):
         return False
     path, service = unit_path(home), f"{name(home)}.service"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -234,7 +246,7 @@ def _process(home: Path, argv: list[str]) -> None:
         )
 
 
-def start(home: Path, given: str, label: str, run_command: str | None) -> str:
+def start(home: Path, given: str, label: str, run_command: str | None, say: Callable[[str], None] = print) -> str:
     """Start the job that measures this clone; answers how it runs: launchd, systemd or process."""
     argv = command(home, given, run_command)
     log(home).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -242,7 +254,7 @@ def start(home: Path, given: str, label: str, run_command: str | None) -> str:
     codeval_runs.keep_job(home, given=given, name=label, log=str(log(home)), started=time.time(), pid=None)
     if _launchd(home, argv):
         how = "launchd"
-    elif _systemd(home, argv, label):
+    elif _systemd(home, argv, label, say):
         how = "systemd"
     else:
         _process(home, argv)
