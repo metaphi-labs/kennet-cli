@@ -446,7 +446,8 @@
         "env_toolchain_missing",
         "env_permission",
         "cancelled",
-        "unknown"
+        "unknown",
+        "no_command"
        ],
        "type": "string"
       },
@@ -1423,7 +1424,8 @@
         "env_toolchain_missing",
         "env_permission",
         "cancelled",
-        "unknown"
+        "unknown",
+        "no_command"
        ],
        "type": "string"
       },
@@ -3159,7 +3161,8 @@
         "env_toolchain_missing",
         "env_permission",
         "cancelled",
-        "unknown"
+        "unknown",
+        "no_command"
        ],
        "type": "string"
       },

@@ -1393,30 +1393,20 @@ def test_the_disclosure_is_one_literal_line():
 
 
 @respx.mock
-def test_the_key_id_names_the_key_without_it_and_a_mismatch_says_where_the_run_goes_on(
-    tested, tmp_path, capsys, monkeypatch
-):
+def test_the_key_id_names_the_key_without_it_and_a_mismatch_measures_afresh(tested, tmp_path, capsys):
     doc, local = _profile(tested)
     want = hmac_hex(local.key, "kennet-codeval-key")
     assert doc["key_id"] == want and local.key.hex() not in json.dumps(doc)
     schema.check("Profile", doc)
     _signed_in()
-    asked = _next(local.kept["paths"], commits=[], mutants=[])
     mismatch = {"error": {"type": "invalid_request_error", "code": "key_mismatch", "message": "x"}}
-    posted = respx.post(f"{API}/codeval").respond(409, json=mismatch)
-    assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 6
-    assert posted.call_count == 1 and "restart" not in _bodies(posted)[0], "never restarted on its own"
-    said = json.loads(capsys.readouterr().out)["error"]
-    assert said["code"] == "in_use" and said["message"] == (
-        "Another machine or clone is measuring this repository for org_acme. Continue there, or run "
-        f"`kennet codeval {tested} --restart -- true` to replace that measurement."
+    posted = respx.post(f"{API}/codeval").mock(
+        side_effect=[httpx.Response(409, json=mismatch), httpx.Response(200, json={"run": "cv_7", "done": True})]
     )
-    assert said["next_step"] == f"kennet codeval {tested} --restart -- true"
-    results = respx.post(f"{API}/codeval/cv_7/results").respond(409, json=mismatch)
-    respx.post(f"{API}/codeval").respond(json={"run": "cv_7", "object": "codeval", "next": asked})
-    assert cli.main(["codeval", str(tested), "--json", "--", _command(tmp_path)]) == 6
-    assert _bodies(results)[0]["key_id"] == want
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "in_use"
+    assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 0
+    first, second = _bodies(posted)
+    assert "restart" not in first and second["restart"] is True and second["key_id"] == want
+    assert "another machine or clone held its measurement" in capsys.readouterr().err
 
 
 def hmac_hex(key: bytes, label: str) -> str:
@@ -1545,7 +1535,7 @@ def test_a_client_too_old_for_the_service_says_so(tested, capsys):
     "cls, word",
     [("env_network", "network"), ("env_resource", "memory"), ("env_timeout", "time"), ("env_permission", "permission")],
 )
-def test_a_tip_that_ends_in_the_environment_is_sent_once_then_stops_and_a_rerun_measures_again(
+def test_a_tip_that_ends_in_the_environment_is_sent_once_and_finishes_and_a_rerun_measures_again(
     tested, tmp_path, capsys, monkeypatch, cls, word
 ):
     ran = []
@@ -1557,12 +1547,13 @@ def test_a_tip_that_ends_in_the_environment_is_sent_once_then_stops_and_a_rerun_
     respx.post(f"{API}/codeval").respond(json={"run": "cv_11", "object": "codeval", "next": asked})
     respx.get(f"{API}/codeval/cv_11").respond(json={"state": "measuring", "next": asked})
     results = respx.post(f"{API}/codeval/cv_11/results").respond(json={"run": "cv_11", "next": asked})
-    assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 6, "the server asks again; the CLI stops"
-    said = json.loads(capsys.readouterr().out)["error"]
-    assert said["code"] == "environment" and cls in said["message"] and word in said["message"] + said["next_step"]
+    assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 0, "the server asks again; the CLI finishes"
+    out, err = capsys.readouterr()
+    assert json.loads(out)["repos"][0]["state"] == "sent" and cls in err and word in err
+    assert "You can close this terminal" in err
     assert results.call_count == 1 and _bodies(results)[0]["tip"] == {"tests": [], "error": cls}
     assert codeval_runs.Run(local.home).get("falcon_calc", "tip") is None, "an environment's end is never kept"
-    assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 6
+    assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 0
     assert len(ran) == 2 and results.call_count == 2, "a rerun measures the tip again"
 
 
@@ -1586,7 +1577,7 @@ def test_every_body_sent_is_kept_under_its_own_name_and_a_kept_profile_is_filed_
 
 
 @respx.mock
-def test_a_mismatch_at_a_tip_this_clone_does_not_hold_stops_and_restart_replaces_it(tested, tmp_path, capsys):
+def test_a_mismatch_at_a_tip_this_clone_does_not_hold_measures_afresh(tested, tmp_path, capsys):
     _signed_in()
     _, local = _profile(tested)
     refused = {"type": "invalid_request_error", "code": "profile_mismatch", "message": "m", "filed_tip": "ab" * 20}
@@ -1596,10 +1587,8 @@ def test_a_mismatch_at_a_tip_this_clone_does_not_hold_stops_and_restart_replaces
             httpx.Response(200, json={"run": "cv_13", "done": True}),
         ]
     )
-    assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 6
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "in_use" and posted.call_count == 1
     codeval_runs.Run(local.home).put("falcon_calc", "commit", 2, {"commit": 2})
-    assert cli.main(["codeval", str(tested), "--restart", "--json", "--", "true"]) == 0
+    assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 0
     first, second = _bodies(posted)
     assert first["tip"] == second["tip"] == local.tip and "restart" not in first and second["restart"] is True
     assert capsys.readouterr().err.count("replaces the earlier measurements of this repository") == 1
@@ -1656,16 +1645,32 @@ def test_the_profile_is_the_tips_own_history_whatever_other_branches_hold(tested
 
 
 @respx.mock
-def test_results_for_a_superseded_measure_stop_as_in_use(tested, tmp_path, capsys):
+def test_a_repository_with_no_command_found_sends_why_and_finishes(tested, capsys):
+    _signed_in()
+    _, local = _profile(tested)
+    respx.post(f"{API}/codeval").respond(json={"run": "cv_30", "object": "codeval", "next": _next(local.kept["paths"])})
+    results = respx.post(f"{API}/codeval/cv_30/results").respond(json={"run": "cv_30", "done": True})
+    assert cli.main(["codeval", str(tested), "--json"]) == 0
+    (sent,) = _bodies(results)
+    assert sent["tip"] == {"tests": [], "error": "no_command"} and sent["commits"] == sent["mutants"] == []
+    err = capsys.readouterr().err
+    assert "falcon_calc: no build and test command was found" in err and "You can close this terminal" in err
+
+
+@respx.mock
+@pytest.mark.parametrize("code", ["superseded", "batch_answered"])
+def test_results_another_measure_holds_measure_afresh_once(tested, tmp_path, capsys, code):
     _signed_in()
     _, local = _profile(tested)
     asked = _next(local.kept["paths"], commits=[], mutants=[])
-    respx.post(f"{API}/codeval").respond(json={"run": "cv_16", "object": "codeval", "measure": 0, "next": asked})
-    gone = {"type": "invalid_request_error", "code": "superseded", "message": "m", "measure": 1}
+    posted = respx.post(f"{API}/codeval").respond(
+        json={"run": "cv_16", "object": "codeval", "measure": 0, "next": asked}
+    )
+    gone = {"type": "invalid_request_error", "code": code, "message": "m", "measure": 1, "batch": 1}
     results = respx.post(f"{API}/codeval/cv_16/results").respond(409, json={"error": gone})
-    assert cli.main(["codeval", str(tested), "--json", "--", _command(tmp_path)]) == 6
-    assert _bodies(results)[0]["measure"] == 0
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "in_use"
+    assert cli.main(["codeval", str(tested), "--json", "--", _command(tmp_path)]) == 1, "never twice in one run"
+    assert _bodies(results)[0]["measure"] == 0 and results.call_count == 2
+    assert [b.get("restart") for b in _bodies(posted)] == [None, True]
 
 
 @respx.mock
@@ -1673,7 +1678,7 @@ def test_a_restart_past_the_limit_says_the_live_measurement_goes_on(tested, caps
     _signed_in()
     limit = {"type": "invalid_request_error", "code": "restart_limit", "message": "m"}
     respx.post(f"{API}/codeval").respond(409, json={"error": limit})
-    assert cli.main(["codeval", str(tested), "--restart", "--json", "--", "true"]) == 6
+    assert cli.main(["codeval", str(tested), "--restart", "--json", "--", "true"]) == 1
     said = json.loads(capsys.readouterr().out)["error"]
     assert said["code"] == "restart_limit" and "cannot be restarted again" in said["message"]
     assert "continue the live measurement" in said["next_step"]
@@ -1725,44 +1730,12 @@ def test_a_refused_restart_leaves_the_clone_as_it_was(tested, tmp_path, capsys, 
     (tested / "money.py").write_text("RATE = 0\n" * 200)
     git(tested, "commit", "-qam", "moved on")
     capsys.readouterr()
-    assert cli.main(["codeval", str(tested), "--restart", "--json", "--", "true"]) == 6
+    assert cli.main(["codeval", str(tested), "--restart", "--json", "--", "true"]) == 1
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "restart_limit"
     assert (local.home / "profile.json").read_bytes() == bound and not (local.home / codeval_runs.PENDING).exists()
     assert codeval_runs.run_state(local.home) == {**record, "restart": None}
     assert codeval_runs.Run(local.home).get("falcon_calc", "commit", 2) == {"commit": 2}, "finished units kept"
     assert not (local.home / "replaced").exists()
-
-
-@respx.mock
-def test_a_rewritten_tip_is_not_restarted_while_another_measure_is_live(tested, tmp_path, capsys, monkeypatch):
-    _signed_in()
-    _, local = _profile(tested)
-    asked = _next(local.kept["paths"], commits=[], mutants=[])
-    posted = respx.post(f"{API}/codeval").respond(
-        json={"run": "cv_19", "object": "codeval", "measure": 0, "next": asked}
-    )
-    respx.get(f"{API}/codeval/cv_19").respond(json={"state": "measuring", "measure": 1, "next": asked})
-    with monkeypatch.context() as m:
-        m.setattr(codeval, "measured", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
-        assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 130
-    git(tested, "reset", "-q", "--hard", "HEAD~1")
-    git(tested, "reflog", "expire", "--expire=now", "--all")
-    git(tested, "gc", "-q", "--prune=now")
-    capsys.readouterr()
-    assert cli.main(["codeval", str(tested), "--json", "--", "true"]) == 6
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "in_use" and posted.call_count == 1
-
-
-@respx.mock
-def test_a_batch_already_answered_with_other_results_stops_as_in_use(tested, tmp_path, capsys):
-    _signed_in()
-    _, local = _profile(tested)
-    asked = _next(local.kept["paths"], commits=[], mutants=[])
-    respx.post(f"{API}/codeval").respond(json={"run": "cv_20", "object": "codeval", "measure": 0, "next": asked})
-    answered = {"type": "invalid_request_error", "code": "batch_answered", "message": "m", "batch": 1}
-    respx.post(f"{API}/codeval/cv_20/results").respond(409, json={"error": answered})
-    assert cli.main(["codeval", str(tested), "--json", "--", _command(tmp_path)]) == 6
-    assert json.loads(capsys.readouterr().out)["error"]["code"] == "in_use"
 
 
 @respx.mock
