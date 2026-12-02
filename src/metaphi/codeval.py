@@ -30,7 +30,17 @@ from typing import IO, Any
 
 import httpx
 
-from metaphi import __version__, api, codebase_checks, codebase_env, codebase_sites, codeval_runs, config, errors, live
+from metaphi import (
+    CLI_RELEASE,
+    api,
+    codebase_checks,
+    codebase_env,
+    codebase_sites,
+    codeval_runs,
+    config,
+    errors,
+    live,
+)
 from metaphi import codebase_reading as reading
 from metaphi import codeval_extract as extract
 from metaphi import codeval_schema as schema
@@ -282,8 +292,6 @@ _FIXED = (
     "diff.mnemonicPrefix=false",
     "i18n.logOutputEncoding=UTF-8",
 )
-
-CLI = re.match(r"\d+\.\d+(?:\.\d+)?", __version__).group(0)  # the numeric release this build is on, as sent
 
 
 class Unreadable(Exception):
@@ -1057,7 +1065,7 @@ def compute(repo: Path, key: bytes, keep: dict | None = None, at: str = "HEAD") 
         )
     return {
         "schema": PROFILE,
-        "cli": CLI,
+        "cli": CLI_RELEASE,
         "key_id": key_id(key),
         "tip": tip,
         "roots": _text(repo, "rev-list", "--max-parents=0", at).split()[:64],
@@ -1919,7 +1927,7 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
 
     out: dict[str, Any] = {
         "schema": RESULTS,
-        "cli": CLI,
+        "cli": CLI_RELEASE,
         "key_id": key_id(local.key),
         "rules": extract.rules_hash(),
         "batch": nxt["batch"],
