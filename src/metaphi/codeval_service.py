@@ -168,7 +168,7 @@ def unit(home: Path, argv: list[str], label: str) -> str:
         "Type=exec",
         "ExecStart=" + " ".join(_escaped(w) for w in argv),
         *(f"Environment={_escaped(f'{k}={v}')}" for k, v in sorted(environment().items())),
-        f"WorkingDirectory={_escaped(str(home))}",
+        f"WorkingDirectory={str(home).replace('%', '%%')}",
         f"StandardOutput=append:{out}",
         f"StandardError=append:{out}",
         "KillMode=mixed",  # a stop signals kennet, which puts its containers away; the rest is killed after
@@ -204,8 +204,14 @@ def _systemd(home: Path, argv: list[str], label: str) -> bool:
     path.write_text(unit(home, argv, label))
     _ok(["systemctl", "--user", "daemon-reload"])
     _ok(["systemctl", "--user", "reset-failed", service])
-    if _ok(["systemctl", "--user", "enable", "--now", service], timeout=120):
+    loaded = _quiet(["systemctl", "--user", "show", "--property=LoadState", "--value", service])
+    if (
+        loaded is not None
+        and loaded.stdout.strip() == "loaded"
+        and _ok(["systemctl", "--user", "enable", "--now", service], timeout=120)
+    ):
         return True
+    _ok(["systemctl", "--user", "disable", service])
     path.unlink(missing_ok=True)
     _ok(["systemctl", "--user", "daemon-reload"])
     return False
