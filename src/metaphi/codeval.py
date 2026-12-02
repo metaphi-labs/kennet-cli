@@ -1313,6 +1313,7 @@ RESTART_WHY = {
     "profile_gone": "the commit it was filed at is no longer in this clone",
     "asked": "--restart",
     "pending": "the restart sent before was cut off",
+    "in_use": "another machine or clone held its measurement",
 }
 
 
@@ -1589,24 +1590,24 @@ ENVIRONMENT = {
     "env_resource": ("this machine ran out of memory or disk", "free memory and disk, or use a larger machine"),
     "env_timeout": ("it ran out of time", "give it a machine that builds and runs the tests faster"),
     "env_permission": ("it was refused permission", "let this user read and write the clone and run the tools"),
+    "env_toolchain_missing": (
+        "a tool the build needs is not installed",
+        "start Docker or Podman, or give the command that builds and tests after --",
+    ),
 }
 
 
-def environment(local: Local, results: dict[str, Any]) -> errors.MetaphiError | None:
-    """Why to stop once a batch whose tip ended in this machine's environment has been sent: the server would ask for
-    the tip again, and this machine would end the same way. None when the tip did not. A rerun measures it again."""
+def environment(local: Local, results: dict[str, Any]) -> str | None:
+    """What to say once a batch whose tip ended in this machine's environment has been sent: the server would ask for
+    the tip again, and this machine would end the same way, so the run ends here. None when the tip did not."""
     cls = (results.get("tip") or {}).get("error")
     if not (isinstance(cls, str) and cls.startswith("env_")):
         return None
     what, fix = ENVIRONMENT.get(cls, ("something on this machine failed", "fix this machine"))
-    stop = errors.MetaphiError(
-        f"{local.name}: the latest commit could not be measured here because {what} ({cls}); that was sent, and "
-        "nothing more is run until it is fixed",
-        code="environment",
-        next_step=f"{fix}, then run the same command again; it measures the latest commit again",
+    return (
+        f"{local.name}: the latest commit could not be measured here because {what} ({cls}); that was sent. "
+        f"To measure it, {fix}, then run the same command again"
     )
-    stop.context["class"] = cls
-    return stop
 
 
 OS = {"linux": "linux", "darwin": "darwin", "windows": "windows"}
@@ -1732,22 +1733,21 @@ def _engine_version(engine: str) -> str:
     return ""
 
 
-def _undetected(local: Local, logs: Path, box: str | None, tries: list[dict[str, Any]]) -> codebase_checks.Stuck:
-    """No build and test recipe worked: name a missing tool when the tries' logs show one, and say so when some built
-    and ran their tests, which failed."""
+def _unfound(local: Local, logs: Path, box: str | None, tries: list[dict[str, Any]]) -> str:
+    """Why no build and test command worked, as one line: a missing tool when the tries' logs show one, tests that
+    failed each way they ran, or none found."""
     import shlex
 
     tool = next((t for f in sorted(logs.glob("*.log")) if (t := reading.missing(f))), None)
     tested = sum("test" in t for t in tries)
-    step = f"give the command that builds and tests it: kennet codeval {shlex.quote(local.given)} -- '<command>'"
+    given = f"kennet codeval {shlex.quote(local.given)} -- '<command>'"
     if tool and not box:
-        said = f"could not build {local.name}: {tool} is missing on this machine"
-        step = f"install {tool} (or start Docker or Podman), then run the same command again"
+        why = f"{tool} is missing on this machine (install it, or start Docker or Podman)"
     elif tested:
-        said = f"{local.name} builds, but its tests failed each way they were run ({tested} of {len(tries)} tries)"
+        why = f"it builds, but its tests failed each way they were run ({tested} of {len(tries)} tries)"
     else:
-        said = f"could not find how to build and test {local.name}"
-    return codebase_checks.Stuck(said, code="test_command_missing", next_step=step)
+        why = "no build and test command was found"
+    return f"{local.name}: {why}; that is sent as the reason. To measure it, run `{given}`"
 
 
 class Bench:
@@ -1761,6 +1761,7 @@ class Bench:
         self.local, self.given, self.say = local, given, say
         self.box = codebase_setup.engine()
         self.found: tuple[codebase_setup.Recipe, str | None] | None = None
+        self.unfound = False  # no build and test command was found: what is asked is answered `no_command`
         self.by: str | None = "seller" if given is not None else None
         self.tip: dict[str, Any] = {}
         self.services: codebase_env.Services | None = None
@@ -1836,7 +1837,9 @@ class Bench:
             tip=self.tip,
         )
         if recipe is None:
-            raise _undetected(local, self.logs / "setup", box, how["tries"])
+            self.unfound = True
+            say(_unfound(local, self.logs / "setup", box, how["tries"]))
+            return
         if recipe.image:
             self.images.append(recipe.image)
         self.found = (recipe, box)
@@ -1938,6 +1941,14 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
         "mutants": [],
         "blobs": [],
     }
+    if bench.unfound:  # nothing can be run here: each thing asked says why, and the tip alone when it is asked
+        if nxt["tip"]:
+            out["tip"] = {"tests": [], "error": "no_command"}
+        else:
+            out["commits"] = [{"commit": i, "error": "no_command"} for i in nxt["commits"]]
+            out["mutants"] = [{**m, "error": "no_command"} for m in mutants]
+        out["took"] = took(time.monotonic() - began)
+        return out
     # The tip first: a tip that fails answers the batch alone, and nothing else is run.
     raw = ran([], []) if nxt["tip"] and (nxt["commits"] or mutants) else None
     failed = raw is not None and "error" in tip(raw.get("tip"), key, source)

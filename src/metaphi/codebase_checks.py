@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from metaphi import codebase_reading as reading
-from metaphi import codebase_setup, errors, live
+from metaphi import codebase_setup, live
 from metaphi import codeval_extract as extract
 from metaphi.codebase_setup import Recipe, Shell, allowed
 from metaphi.steps import NONE, Steps
@@ -797,24 +797,6 @@ def _summary(name: str, what: str, rows: list[dict | None], total: int, board: l
     return f"\u2713 {name}: {len(ran)} of {total} {what} run, {built} built ({took})"
 
 
-class Stuck(errors.MetaphiError):
-    """A person must act before the run can go on: a tool is missing here. What finished is kept."""
-
-
-def _stuck(where: str, side: dict[str, Any], logs: _Logs, label: str) -> Stuck | None:
-    """Stuck when a build or test failed because a tool is not installed on this machine."""
-    for step, got in (("build", side.get("build")), *(("test-1", t) for t in side.get("tests", [])[:1])):
-        if got and got.get("class") == "env_toolchain_missing":
-            log = logs.root / f"{label}.{step}.log"
-            tool = reading.missing(log) or "a tool the build needs"
-            return Stuck(
-                f"{where}: {tool} is missing on this machine",
-                code="toolchain_missing",
-                next_step=f"install {tool}, then run the same command again; finished commits are kept",
-            )
-    return None
-
-
 def run(
     repo: Path,
     name: str,
@@ -906,8 +888,6 @@ def _checks(
         except Exception as e:  # noqa: BLE001
             say(f"\u2717 {name} could not run ({type(e).__name__}: {e})")
         else:
-            if stuck := _stuck(f"{name}, the latest commit", measured, logs, "000-tip"):
-                raise stuck
             out["tip"] = (
                 {**tipped, **{k: v for k, v in measured.items() if k not in MEASURED_RUNS}} if tipped else measured
             )
@@ -963,7 +943,6 @@ def _checks(
             + (f", {took}" if took else "")
             + f"; it stops after {plan.hours:g} h of build and test time"
         )
-    halt: list[Stuck] = []
     gate = Gate()
     tip_side = out.get("tip")
     spent = [0.0]
@@ -1005,7 +984,7 @@ def _checks(
         ):
             spend(kept)
             return kept
-        if over() or halt:
+        if over():
             return None
         label = f"{n:03d}-{shas[i][:12]}" if i in shas else f"{n:03d}"
         began = time.monotonic()
@@ -1024,10 +1003,6 @@ def _checks(
             say(f"    {label}: could not run ({type(e).__name__}: {e})")
             board.end(label, False, f"{name}: {label} could not run ({n}/{len(targets)})", eta.end(n, 0.0, False))
             return {"commit": i, "broke": True}
-        if stuck := _stuck(f"{name}, commit {n} of {len(targets)}", row["post"], logs, f"{label}.post"):
-            halt.append(stuck)
-            board.end(label, False, f"{name}: {label} stopped: {stuck}", "")
-            return None
         b = (row["post"].get("build") or {}).get("exit", 0)
         line = f"{name}: {label} build {'ok' if b == 0 else 'failed'} ({n}/{len(targets)})"
         board.end(label, b == 0, line, eta.end(n, time.monotonic() - began, b == 0))
@@ -1043,7 +1018,7 @@ def _checks(
         if ledger and (kept := ledger.get(name, "edit", key)) is not None and not _env_ended(kept.get("post")):
             spend(kept)
             return kept
-        if over() or halt:
+        if over():
             return None
         label = f"{n:03d}-tip"
         began = time.monotonic()
@@ -1086,8 +1061,6 @@ def _checks(
                 if part
             )
         )
-    if halt:
-        raise halt[0]
     if None in rows or None in done:
         out["stopped"] = "hours"
     out["commits"] = rows  # None: not run, the hours spent first
@@ -1095,4 +1068,4 @@ def _checks(
     return out
 
 
-__all__ = ["Eta", "Plan", "Stuck", "about", "between", "outcomes", "run"]
+__all__ = ["Eta", "Plan", "about", "between", "outcomes", "run"]
