@@ -30,11 +30,12 @@ from typing import IO, Any
 
 import httpx
 
-from metaphi import __version__, api, codebase_checks, codebase_env, codebase_sites, codeval_runs, config, errors
+from metaphi import __version__, api, codebase_checks, codebase_env, codebase_sites, codeval_runs, config, errors, live
 from metaphi import codebase_reading as reading
 from metaphi import codeval_extract as extract
 from metaphi import codeval_schema as schema
 from metaphi.o200k import tokens as _tokens
+from metaphi.steps import Steps
 
 try:
     import tomllib
@@ -1758,6 +1759,9 @@ class Bench:
         self.done = contextlib.ExitStack()
         self.logs = local.home / "logs"
         self.cache = local.home / "cache" if self.box else None
+        self.progress = live.Progress(local.name, say, stream)
+        self.steps = Steps(self.logs / "steps.jsonl", self.progress)
+        self.done.callback(self.progress.close)
         self.ready = False
 
     def open(self) -> None:
@@ -1816,11 +1820,10 @@ class Bench:
             "",
             box,
             self.logs / "setup",
-            lambda line: say(f"{local.name}: {line}"),
             codebase_checks.RUN_MINUTES,
             self.cache,
+            self.steps,
             tip=self.tip,
-            stream=stream,
         )
         if recipe is None:
             raise _undetected(local, self.logs / "setup", box, how["tries"])
@@ -1885,6 +1888,7 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
         cache=bench.cache,
         ledger=ledger,
         alone=bench.services is not None or bench.given is not None,
+        steps=bench.steps,
     )
     plan = dataclasses.replace(plan, logs=local.home / "logs" / f"batch-{nxt['batch']}")
     kept = local.kept

@@ -5,7 +5,7 @@ import json
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 NAMES = frozenset(
@@ -13,6 +13,8 @@ NAMES = frozenset(
         "history",
         "setup",
         "setup_proposals",
+        "setup_build",
+        "setup_test",
         "tip",
         "commits",
         "build",
@@ -23,18 +25,28 @@ NAMES = frozenset(
 )
 
 
+Watch = Callable[[str, str, dict], None]
+
+
 class Steps:
-    def __init__(self, path: Path | None = None):
-        self.path, self.total, self.lock = path, defaultdict(float), threading.Lock()
+    """Where a run's time goes: each step's seconds, summed by name, one line per step in `path`, and each step's
+    begin and end told to `watch` as ("begin" or "end", name, fields)."""
+
+    def __init__(self, path: Path | None = None, watch: Watch | None = None):
+        self.path, self.watch, self.total, self.lock = path, watch, defaultdict(float), threading.Lock()
 
     @contextlib.contextmanager
     def step(self, name: str, **seen: object) -> Iterator[None]:
         assert name in NAMES, name
         began = time.monotonic()
+        if self.watch:
+            self.watch("begin", name, seen)
         try:
             yield
         finally:
             took = time.monotonic() - began
+            if self.watch:
+                self.watch("end", name, seen)
             with self.lock:
                 self.total[name] += took
                 if self.path:

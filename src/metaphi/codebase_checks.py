@@ -297,24 +297,18 @@ def _tested(
     limit_s: float | None = None,
 ) -> dict[str, Any]:
     found = found or extract.Found()
-    cases = {**found.cases, **(cases or {})} or None
-    said = set((cases or {}).values())
+    cases = {**found.cases, **(cases or {})}
+    said = set(cases.values())
     found.classes += [c for o, c in (("error", "test_error"), ("failed", "test_assertion")) if o in said]
-    ran = [v for v in (cases or {}).values() if v != "skipped"]
-    if ran:
-        report, counts = "junit", (len(ran), ran.count("passed"))
-    elif found.counts:
-        report, counts = "summary", found.counts
-    else:
-        counts = reading.counted(log)
-        report = "summary" if counts else "suite" if code is not None else None
+    got = reading.outcome(code, log, cases, found.counts)
+    counts = (got.total, got.passed) if got and got.total is not None and got.passed is not None else None
     why = extract.classify("test", code, log, found, counts, took, limit_s)
     return _classed(
         {
             **_ran(code, took, log),
-            "report": report,
-            "reported": counts[0] if counts else None,
-            "passed": counts[1] if counts else None,
+            "report": got.report if got else None,
+            "reported": got.total if got else None,
+            "passed": got.passed if got else None,
             "cases": outcomes(cases),
         },
         why,
@@ -892,9 +886,7 @@ def _checks(
             with (
                 tempfile.TemporaryDirectory(prefix="kennet-test-", ignore_cleanup_errors=True) as scratch,
                 plan.steps.step("tip"),
-                live.heartbeat(say, board.stream) as at,
             ):
-                at("", f"{name}: the latest commit is still building and testing")
                 measured = _side(
                     repo,
                     _tree(repo, tip),

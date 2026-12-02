@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from metaphi.steps import NONE, Steps
+
 SHOWN = 6000
 
 
@@ -389,42 +391,49 @@ def _tried(
     junit_of: Callable,
     cache: Path | None = None,
     record: list[dict[str, Any]] | None = None,
-    began: Callable[[str], None] = lambda _step: None,
+    steps: Steps = NONE,
+    seen: dict[str, Any] | None = None,
 ) -> tuple[str, str | bool, Why | None, str | None]:
+    """One recipe tried: set up and built (step `setup_build`, starting its container), then tested (`setup_test`),
+    each step told to `steps` with `seen`. Returns what it said, the set-up image ("" on this machine) or False when
+    not taken, why not, and the test run's report."""
     from metaphi.codebase_checks import _ran, _tested
 
     src, junit = dirs
+    seen = seen or {}
     ran: dict[str, Any] = {}
     if record is not None:
         record.append(ran)
     held = _held(src)
-    began("setup+build")
-    try:
-        shell = Shell(engine, recipe.image, src, junit, cache=cache)
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        return f"could not start {recipe.image}: {e}", False, "no_container", None
     said: list[str] = []
 
     def no(why: Why, text: str) -> tuple[str, bool, Why, None]:
         return "\n".join(said) + f"\nnot taken: {text}", False, why, None
 
+    def logged(shell: Shell, step: str, command: str) -> tuple[int | None, float, Path]:
+        log = logs / f"try-{turn:02d}.{step}.log"
+        with log.open("wb") as f:
+            code, took = run(shell.line(command, tests), shell.src, shell.env(tests), run_minutes * 60, f)
+        said.append(f"{step}: {_shown(code, log)}")
+        return code, took, log
+
+    with steps.step("setup_build", **seen):
+        try:
+            shell = Shell(engine, recipe.image, src, junit, cache=cache)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            return f"could not start {recipe.image}: {e}", False, "no_container", None
+        try:
+            code, took, log = logged(shell, "setup+build", f"({recipe.setup or 'true'}) && ({recipe.build or 'true'})")
+        except BaseException:
+            shell.close()
+            raise
     try:
-        for step, command in (
-            ("setup+build", f"({recipe.setup or 'true'}) && ({recipe.build or 'true'})"),
-            ("test", recipe.test),
-        ):
-            log = logs / f"try-{turn:02d}.{step}.log"
-            if step == "test":
-                began(step)
-            with log.open("wb") as f:
-                code, took = run(shell.line(command, tests), shell.src, shell.env(tests), run_minutes * 60, f)
-            if step == "test":
-                ran["test"] = _tested(code, took, junit_of(junit), log)
-            else:
-                ran["build"] = _ran(code, took, log)
-            said.append(f"{step}: {_shown(code, log)}")
-            if step != "test" and code != 0:
-                return no("build_failed", "the build did not pass")
+        ran["build"] = _ran(code, took, log)
+        if code != 0:
+            return no("build_failed", "the build did not pass")
+        with steps.step("setup_test", **seen):
+            code, took, log = logged(shell, "test", recipe.test)
+        ran["test"] = _tested(code, took, junit_of(junit), log)
         if code is None:
             return no("tests_timeout", "the tests ran too long")
         now = _held(src, held)

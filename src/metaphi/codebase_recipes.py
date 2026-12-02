@@ -8,11 +8,10 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
 import yaml
 
-from metaphi import live
 from metaphi.codebase_setup import Recipe, Why, _tried, forget
 from metaphi.steps import NONE, Steps
 
@@ -23,7 +22,6 @@ except ImportError:
 
 TRIES = 6
 SUITE = 5
-COUNTED = re.compile(r"(\d+) tests counted")
 SOURCE = re.compile(
     r"\.(py|go|rs|java|kt|scala|clj|exs?|cs|fs|swift|jl|R|php|ml|dart|lua|js|ts|jsx|tsx|mjs|c|cc|cpp|rb)$"
 )
@@ -560,16 +558,15 @@ def find(
     tests: str,
     engine: str | None,
     logs: Path,
-    say: Callable[[str], None],
     run_minutes: float,
     cache: Path | None = None,
     steps: Steps = NONE,
     skip: Recipe | None = None,
     tip: dict[str, Any] | None = None,
-    stream: IO[str] | None = None,
 ) -> tuple[Recipe | None, dict[str, Any]]:
-    """The first recipe whose build and tests pass, trying at most TRIES; one that counts its tests beats one that
-    gives only the suite's exit code. Each try is said as it starts, and how long it has run while it is silent."""
+    """Of at most TRIES recipes, the one whose build and tests pass that counts the most tests, stopping at one that
+    counts as many as SUITE; one known only by its suite's exit code is kept when none counts. Each try's steps are
+    told to `steps`."""
     from metaphi.codebase_checks import _junit, _run
 
     started = time.monotonic()
@@ -590,47 +587,51 @@ def find(
     scratch = Path(tempfile.mkdtemp(prefix="kennet-setup-"))
     of = min(len(chosen), TRIES)
     try:
-        with live.heartbeat(say, stream) as at:
-            for r in chosen[:TRIES]:
-                if time.monotonic() - started > MINUTES * 60:
-                    break
-                tried += 1
-                src, junit = scratch / f"try-{tried:02d}" / "src", scratch / f"try-{tried:02d}" / "junit"
-                write(src)
-                junit.mkdir(parents=True)
-                head, where = f"setup try {tried} of {of}", f"in {r.image}" if r.image else "on this machine"
-
-                def began(step: str, head: str = head, where: str = where) -> None:
-                    if step == "test":
-                        at(f"{head}: testing", f"{head}: tests still running")
-                    else:
-                        at(f"{head}: building {where}", f"{head}: build still running")
-
-                with steps.step("setup_proposals", turn=tried):
-                    said, kept, why_, report_ = _tried(
-                        r, engine, (src, junit), tests, logs, tried, run_minutes, _run, _junit, cache, tries, began
-                    )
-                if kept is False:
-                    why = why if found else why_
+        for r in chosen[:TRIES]:
+            if time.monotonic() - started > MINUTES * 60:
+                break
+            tried += 1
+            src, junit = scratch / f"try-{tried:02d}" / "src", scratch / f"try-{tried:02d}" / "junit"
+            write(src)
+            junit.mkdir(parents=True)
+            where = f"in {r.image}" if r.image else "on this machine"
+            with steps.step("setup_proposals", turn=tried):
+                _said, kept, why_, report_ = _tried(
+                    r,
+                    engine,
+                    (src, junit),
+                    tests,
+                    logs,
+                    tried,
+                    run_minutes,
+                    _run,
+                    _junit,
+                    cache,
+                    tries,
+                    steps,
+                    {"turn": tried, "of": of, "where": where},
+                )
+            if kept is False:
+                why = why if found else why_
+            else:
+                ran = tries[-1]["test"]["reported"] or 0
+                if ran > best:
+                    forget(engine, [found.image] if found and found.image else [])
+                    found, best, report = Recipe(r.setup, r.build, r.test, kept or None), ran, report_
+                    if tip is not None:
+                        took = tries[-1]
+                        tip.clear()
+                        tip.update(
+                            {
+                                **({"build": took["build"]} if "build" in took else {}),
+                                "tests": [took["test"]] if "test" in took else [],
+                            }
+                        )
                 else:
-                    ran = int(m.group(1)) if (m := COUNTED.search(said.rsplit("\ntaken.", 1)[-1])) else 0
-                    if ran > best:
-                        forget(engine, [found.image] if found and found.image else [])
-                        found, best, report = Recipe(r.setup, r.build, r.test, kept or None), ran, report_
-                        if tip is not None:
-                            took = tries[-1]
-                            tip.clear()
-                            tip.update(
-                                {
-                                    **({"build": took["build"]} if "build" in took else {}),
-                                    "tests": [took["test"]] if "test" in took else [],
-                                }
-                            )
-                    else:
-                        forget(engine, [kept] if kept else [])
-                    if ran >= suite:
-                        break
-                shutil.rmtree(scratch / f"try-{tried:02d}", ignore_errors=True)
+                    forget(engine, [kept] if kept else [])
+                if ran >= suite:
+                    break
+            shutil.rmtree(scratch / f"try-{tried:02d}", ignore_errors=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     if found:

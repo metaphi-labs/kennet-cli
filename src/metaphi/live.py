@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import contextlib
 import shutil
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import IO
 
 from metaphi import palette
@@ -123,34 +122,62 @@ class Board:
                 self._say(line)
 
 
-@contextlib.contextmanager
-def heartbeat(
-    say: Callable[[str], None], stream: IO[str] | None, every: float = 60.0, clock: Callable[[], float] = time.monotonic
-) -> Iterator[Callable[[str, str], None]]:
-    """`at(line, still)` says `line` (if any) as a step starts. Where `stream` is not a terminal, every `every` seconds
-    the step runs on, `still` is said with the minutes since it started; on a terminal, nothing more."""
-    now: list = ["", clock()]
-    stop = threading.Event()
+SAID = {  # what a step says as it begins, and while it runs on
+    "setup_build": ("setup try {turn} of {of}: building {where}", "setup try {turn} of {of}: build still running"),
+    "setup_test": ("setup try {turn} of {of}: testing", "setup try {turn} of {of}: tests still running"),
+    "tip": ("", "the latest commit is still building and testing"),
+}
 
-    def at(line: str, still: str) -> None:
-        now[:] = [still, clock()]
-        if line:
-            say(line)
 
-    def loop() -> None:
-        while not stop.wait(every):
-            if now[0]:
-                say(f"{now[0]}, {int(clock() - now[1]) // 60}m elapsed")
+class Progress:
+    """A `Steps` watcher that says what a repository's setup and tip are doing: a line as each step it names begins,
+    and, where `stream` is not a terminal, a line each `every` seconds nothing else was said while a step runs on."""
 
-    thread = None if _terminal(stream) else threading.Thread(target=loop, daemon=True)
-    if thread:
-        thread.start()
-    try:
-        yield at
-    finally:
-        stop.set()
-        if thread:
-            thread.join()
+    def __init__(
+        self,
+        name: str,
+        say: Callable[[str], None],
+        stream: IO[str] | None,
+        every: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.name, self._say, self.every, self.clock = name, say, every, clock
+        self.running: list[tuple[str, str, float]] = []
+        self.last = clock()
+        self.lock, self.stop, self.quiet = threading.Lock(), threading.Event(), not _terminal(stream)
+        self.thread: threading.Thread | None = None
+
+    def say(self, line: str) -> None:
+        self.last = self.clock()
+        self._say(f"{self.name}: {line}")
+
+    def __call__(self, event: str, step: str, seen: dict) -> None:
+        if step not in SAID:
+            return
+        line, still = (x.format(**seen) for x in SAID[step])
+        with self.lock:
+            if event == "begin":
+                self.running.append((step, still, self.clock()))
+                if line:
+                    self.say(line)
+                if self.quiet and not self.thread:
+                    self.thread = threading.Thread(target=self._loop, daemon=True)
+                    self.thread.start()
+            else:
+                self.running = [r for r in self.running if r[0] != step]
+
+    def _loop(self) -> None:
+        while not self.stop.wait(min(self.every, 5.0)):
+            with self.lock:
+                if self.running and self.clock() - self.last >= self.every:
+                    _step, still, began = self.running[-1]
+                    self.say(f"{still}, {int(self.clock() - began) // 60}m elapsed")
+
+    def close(self) -> None:
+        self.stop.set()
+        if self.thread:
+            self.thread.join()
+            self.thread = None
 
 
 def _terminal(stream: IO[str] | None) -> bool:
@@ -177,4 +204,4 @@ def _cut(line: str, width: int) -> str:
     return "".join(out)
 
 
-__all__ = ["Board", "clock_text", "heartbeat"]
+__all__ = ["Board", "Progress", "clock_text"]

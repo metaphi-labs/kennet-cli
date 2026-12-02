@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 TAIL = 256_000
 
@@ -298,6 +300,30 @@ def counted(log: Path) -> tuple[int, int] | None:
     return None
 
 
+@dataclass(frozen=True)
+class Outcome:
+    """A test run as one layer read it. `report` names the layer: `junit`, each case from the report files; `summary`,
+    the counts a structured stream or the runner's summary line gave; `suite`, the exit code alone, counting nothing."""
+
+    report: Literal["junit", "summary", "suite"]
+    total: int | None = None
+    passed: int | None = None
+
+
+def outcome(code: int | None, log: Path, cases: dict[str, str], counts: tuple[int, int] | None) -> Outcome | None:
+    """The first layer that reads a test run, from its exit `code`, its `log`, the `cases` report files gave and the
+    `counts` a structured stream gave: files, then counts, then the log's summary line, then the exit code. None only
+    when the run was stopped and nothing counted it."""
+    ran = [o for o in cases.values() if o != "skipped"]
+    layers = (
+        lambda: Outcome("junit", len(ran), ran.count("passed")) if ran else None,
+        lambda: Outcome("summary", *counts) if counts else None,
+        lambda: Outcome("summary", *got) if (got := counted(log)) else None,
+        lambda: Outcome("suite") if code is not None else None,
+    )
+    return next((got for layer in layers if (got := layer())), None)
+
+
 MISSING = (
     re.compile(r"(?m)(?:^|: )([\w.+-]+): (?:command )?not found$"),
     re.compile(r"(?m)^(?:/bin/)?(?:ba|z|da)?sh: (?:line \d+: )?([\w.+-]+): (?:command )?not found"),
@@ -320,4 +346,4 @@ def missing(log: Path) -> str | None:
     return None
 
 
-__all__ = ["READERS", "counted", "missing"]
+__all__ = ["READERS", "Outcome", "counted", "missing", "outcome"]
