@@ -1451,6 +1451,14 @@ def get_run(run: str, sleep: Callable[[float], None] = time.sleep) -> dict[str, 
     return _answer(_call("GET", f"/codeval/{run}", sleep))
 
 
+def glance(run: str) -> dict[str, Any]:
+    """The run as GET answers it, asked once and briefly: for a status line, never for what to run."""
+    with api.client(api.key(None, False)) as h:
+        r = api.send(h, "GET", f"/codeval/{run}", lambda _s: None, retries=0, budget_s=10.0, timeout=10.0)
+    got = r.json()
+    return got if isinstance(got, dict) else {}
+
+
 SCOPE = "kennet:codeval:write"
 
 

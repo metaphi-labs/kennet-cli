@@ -1813,9 +1813,14 @@ def test_after_the_profile_the_run_goes_on_in_the_background_and_a_rerun_says_wh
         out = capsys.readouterr().out
         assert "falcon_calc: measuring in the background, batch 1, 1 h 30 min of build and test time left; " in out
         assert "last: profile sent at 09:00." in out and "Signed in" not in out
+        assert "email" not in out, "a service that does not say the outcome yet: nothing is said of it"
+        respx.get(f"{API}/codeval/cv_9").respond(json={"run": "cv_9", "state": "done", "outcome": "in_review"})
+        assert cli.main(["codeval", str(tested)]) == 0
+        assert "  In review \u00b7 we'll email you" in capsys.readouterr().out
         assert cli.main(["codeval", str(tested), "--json"]) == 0
         (row,) = json.loads(capsys.readouterr().out)["repos"]
         assert row["state"] == "measuring" and row["run"] == "cv_9" and row["batch"] == 1
+        assert row["outcome"] == "in_review"
         assert row["log"] == str(local.home / "logs" / "background.log")
         assert posted.call_count == 1 and len(_no_service) == 1, "never a second run"
     finally:
