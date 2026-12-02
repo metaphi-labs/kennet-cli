@@ -918,8 +918,7 @@ def test_a_signed_in_run_with_no_terminal_goes_end_to_end(tested, tmp_path, caps
         "org": "org_acme",
         "repos": [{"name": "falcon_calc", "run": "cv_1", "state": "done", "sent": str(local.home / "sent")}],
     }
-    assert err.startswith("Only measurements leave this machine, never source code")
-    assert codeval.DOCS in err and "sam@acme.test \u00b7 Acme" in err
+    assert "sam@acme.test \u00b7 Acme" in err
     assert "falcon_calc: batch 1: building and testing the latest commit, 1 commit, 1 mutant, 1 file id" in err
     assert f"Sent falcon_calc (cv_1). {cli.RECEIVED}" in err
 
@@ -1383,11 +1382,6 @@ def test_scoped_npm_packages_and_poetry_behind_an_own_index_are_counted_not_name
     del files["pyproject.toml"], tree["pyproject.toml"]
     monkeypatch.setenv("PIP_INDEX_URL", "https://pypi.acme.test/simple")
     assert codeval._dependencies(tree, files.get) == ([], 2)
-
-
-def test_the_disclosure_is_one_literal_line():
-    (line,) = codeval.disclosure(["./core", "./ledger"])
-    assert line == f"Only measurements leave this machine, never source code: {codeval.DOCS}"
 
 
 @respx.mock

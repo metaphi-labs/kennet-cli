@@ -1175,11 +1175,6 @@ SENDS = (
 """What leaves the machine, said the same way everywhere the CLI says it."""
 
 
-def disclosure(paths: list[str]) -> tuple[str, ...]:
-    """What every run says first, before it reads or sends anything."""
-    return (f"Only measurements leave this machine, never source code: {DOCS}",)
-
-
 class Local:
     """One repository as this machine holds it: what the measurements need and what is never sent (its paths, its
     commit ids, its key). `kept` is bound to the profile filed for the run: its tip, commit order and ids."""

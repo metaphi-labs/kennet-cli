@@ -653,8 +653,6 @@ def cmd_codeval(a: argparse.Namespace) -> int | None:
     update.current_for(sys.argv[1:], say)
     say = codeval.say = _codeval_say(say, stream)
     codeval.stream = stream
-    for line in codeval.disclosure(a.paths or ["."]):
-        say(palette.paint(line, "dim", stream))
     _codeval_signin(a, say, stream)
     say(_signed_line(stream))
     org = config.load().get("org") or "your organization"
