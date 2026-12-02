@@ -30,7 +30,17 @@ from typing import IO, Any
 
 import httpx
 
-from metaphi import __version__, api, codebase_checks, codebase_env, codebase_sites, codeval_runs, config, errors, live
+from metaphi import (
+    CLI_RELEASE,
+    api,
+    codebase_checks,
+    codebase_env,
+    codebase_sites,
+    codeval_runs,
+    config,
+    errors,
+    live,
+)
 from metaphi import codebase_reading as reading
 from metaphi import codeval_extract as extract
 from metaphi import codeval_schema as schema
@@ -1055,7 +1065,7 @@ def compute(repo: Path, key: bytes, keep: dict | None = None, at: str = "HEAD") 
         )
     return {
         "schema": PROFILE,
-        "cli": __version__,
+        "cli": CLI_RELEASE,
         "key_id": key_id(key),
         "tip": tip,
         "roots": _text(repo, "rev-list", "--max-parents=0", at).split()[:64],
@@ -1917,7 +1927,7 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
 
     out: dict[str, Any] = {
         "schema": RESULTS,
-        "cli": __version__,
+        "cli": CLI_RELEASE,
         "key_id": key_id(local.key),
         "rules": extract.rules_hash(),
         "batch": nxt["batch"],

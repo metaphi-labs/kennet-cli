@@ -1,6 +1,6 @@
 [project]
 name = "kennet"
-version = "0.1.64"
+dynamic = ["version"]
 description = "The Kennet command line for Metaphi AI"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -33,8 +33,15 @@ Source = "https://github.com/metaphi-labs/kennet-cli"
 Issues = "https://github.com/metaphi-labs/kennet-cli/issues"
 
 [build-system]
-requires = ["hatchling==1.32.4"]
+requires = ["hatchling==1.32.4", "hatch-vcs==0.5.0"]
 build-backend = "hatchling.build"
+
+# The version is the git tag (`v0.1.65` ships 0.1.65); a release workflow names it from the tag it runs on.
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/metaphi/_version.py"
 
 [tool.ruff]
 line-length = 120

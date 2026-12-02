@@ -12,6 +12,8 @@ name: release
 on:
   push:
     tags: ["v*"]
+env:
+  SETUPTOOLS_SCM_PRETEND_VERSION: ${{ github.ref_name }}   # the tag is the version
 permissions:
   contents: read
 jobs:
@@ -25,7 +27,6 @@ jobs:
         with:
           version: "0.13.0"
           enable-cache: false
-      - run: test "v$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
       - run: uv sync --frozen --python 3.12
       - run: uv run --frozen pytest -q
 

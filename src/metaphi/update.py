@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from metaphi import __version__, config, errors, signature
+from metaphi import CLI_RELEASE, __version__, config, errors, signature
 
 REPO = "metaphi-labs/kennet-cli"
 RELEASES = f"https://api.github.com/repos/{REPO}/releases?per_page=10"
@@ -38,7 +38,7 @@ def _version(tag: object) -> tuple[int, ...] | None:
     return tuple(int(x) for x in tag.lstrip("v").split("."))
 
 
-def newer(latest: object, current: str = __version__) -> bool:
+def newer(latest: object, current: str = CLI_RELEASE) -> bool:
     got, have = _version(latest), _version(current)
     return got is not None and have is not None and got > have
 
