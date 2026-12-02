@@ -918,10 +918,10 @@ def test_a_signed_in_run_with_no_terminal_goes_end_to_end(tested, tmp_path, caps
         "org": "org_acme",
         "repos": [{"name": "falcon_calc", "run": "cv_1", "state": "done", "sent": str(local.home / "sent")}],
     }
-    assert err.startswith(f"CodeVal measures {tested} here and sends Metaphi AI typed measurements")
-    assert codeval.DOCS in err and "Signed in as sam@acme.test, sending for Acme (org_acme)" in err
+    assert err.startswith("Only measurements leave this machine, never source code")
+    assert codeval.DOCS in err and "sam@acme.test \u00b7 Acme" in err
     assert "falcon_calc: batch 1: building and testing the latest commit, 1 commit, 1 mutant, 1 file id" in err
-    assert f"Sent cv_1 for org_acme. {cli.RECEIVED}" in err
+    assert f"Sent falcon_calc (cv_1). {cli.RECEIVED}" in err
 
     (profile,), (sent,) = _bodies(posted), _bodies(results)
     schema.check("Profile", profile)
@@ -1053,7 +1053,7 @@ def test_a_decline_ends_the_run_and_is_said_as_any_other_end(tested, tmp_path, c
     results = respx.post(f"{API}/codeval/cv_2/results").respond(json={"done": True})
     assert cli.main(["codeval", "--wait", str(tested), "--", "exit 9"]) == 0
     out = capsys.readouterr().out
-    assert f"Sent cv_2 for org_acme. {cli.RECEIVED}" in out
+    assert f"Sent falcon_calc (cv_2). {cli.RECEIVED}" in out
     assert not results.called and "Metaphi AI declined" not in out
 
 
@@ -1284,7 +1284,7 @@ def test_a_run_goes_on_against_its_filed_profile_when_the_tip_moves(tested, tmp_
     assert posted.call_count == 1, "the tip moved: the run goes on, no new profile is filed"
     (sent,) = _bodies(results)
     assert sent["blobs"] == [{"file": money, "blob": codebase_checks._tree(tested, filed_tip)["money.py"][1]}]
-    assert "measured against the profile it was filed with" in capsys.readouterr().err
+    assert "falcon_calc: going on with cv_4" in capsys.readouterr().err
 
 
 @respx.mock
@@ -1387,11 +1387,7 @@ def test_scoped_npm_packages_and_poetry_behind_an_own_index_are_counted_not_name
 
 def test_the_disclosure_is_one_literal_line():
     (line,) = codeval.disclosure(["./core", "./ledger"])
-    assert line == (
-        "CodeVal measures ./core ./ledger here and sends Metaphi AI typed measurements: no source code, logs, file "
-        "paths, author names or commit text. Public dependency names and standard build-file names are included. "
-        f"Exactly what: {codeval.DOCS}"
-    )
+    assert line == f"Only measurements leave this machine, never source code: {codeval.DOCS}"
 
 
 @respx.mock
@@ -1554,7 +1550,7 @@ def test_a_tip_that_ends_in_the_environment_is_sent_once_and_finishes_and_a_reru
     )
     out, err = capsys.readouterr()
     assert json.loads(out)["repos"][0]["state"] == "sent" and cls in err and word in err
-    assert "You can close this terminal" in err
+    assert cli.RECEIVED in err
     assert results.call_count == 1 and _bodies(results)[0]["tip"] == {"tests": [], "error": cls}
     assert codeval_runs.Run(local.home).get("falcon_calc", "tip") is None, "an environment's end is never kept"
     assert cli.main(["codeval", "--wait", str(tested), "--json", "--", "true"]) == 0
@@ -1658,7 +1654,7 @@ def test_a_repository_with_no_command_found_sends_why_and_finishes(tested, capsy
     (sent,) = _bodies(results)
     assert sent["tip"] == {"tests": [], "error": "no_command"} and sent["commits"] == sent["mutants"] == []
     err = capsys.readouterr().err
-    assert "falcon_calc: no build and test command was found" in err and "You can close this terminal" in err
+    assert "falcon_calc: no build and test command was found" in err and cli.RECEIVED in err
 
 
 @respx.mock
@@ -1801,7 +1797,7 @@ def test_after_the_profile_the_run_goes_on_in_the_background_and_a_rerun_says_wh
     out = capsys.readouterr().out
     assert out.rstrip().endswith(
         "We have received your data profile. Please expect to hear back within 48 hours.\n"
-        "Measuring falcon_calc in the background; `kennet codeval` shows status."
+        "Measuring goes on in the background for a few hours; `kennet codeval` shows progress."
     )
     assert posted.call_count == 1 and not results.called, "the profile is sent here; the batches by the job"
     (argv,) = _no_service

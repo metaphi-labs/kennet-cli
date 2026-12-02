@@ -1177,7 +1177,7 @@ SENDS = (
 
 def disclosure(paths: list[str]) -> tuple[str, ...]:
     """What every run says first, before it reads or sends anything."""
-    return (f"CodeVal measures {' '.join(paths)} here and sends Metaphi AI {SENDS} Exactly what: {DOCS}",)
+    return (f"Only measurements leave this machine, never source code: {DOCS}",)
 
 
 class Local:

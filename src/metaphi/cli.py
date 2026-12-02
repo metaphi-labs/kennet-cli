@@ -433,6 +433,11 @@ def _codeval_signin(a: argparse.Namespace, say: Callable[[str], None], stream: I
             )
             e.context = {"sign_in": sign_in, "sends": codeval.DOCS}
             raise e
+    elif not a.no_browser and not accounts.headless():
+        # a browser on this machine: sign in there and come back here, with no code to type (RFC 8252)
+        accounts.login(say=say, device=False)
+        codeval.key_ready()
+        return
     else:
         started = accounts.pending()
         if started is None:
@@ -460,8 +465,7 @@ def _signed_line(stream: IO[str]) -> str:
     cfg = config.load()
     org = cfg.get("org") or "your organization"
     named = cfg.get("org_name")
-    who = f"{named} ({org})" if named and named != org else org
-    return palette.paint("\u2713", "ok", stream) + f" Signed in as {cfg.get('email') or 'you'}, sending for {who}"
+    return palette.paint("\u2713", "ok", stream) + f" {cfg.get('email') or 'Signed in'} \u00b7 {named or org}"
 
 
 _PATH = re.compile(r" \((/[^)]*)\)")
@@ -739,8 +743,9 @@ def _codeval_one(
                 got = afresh(local, e.code)
             else:
                 if goes_on:
-                    say(f"{local.name}: going on with {kept['run']}, measured against the profile it was filed with")
                     state = codeval.get_run(kept["run"])
+                    if state.get("state") not in ("done", "declined"):
+                        say(f"{local.name}: going on with {kept['run']}")
                     if state.get("measure") != kept.get("measure"):
                         # the server's live measure is not the one this clone filed for: file the kept profile
                         # again; the server answers the live measure when it is this profile's, else a refusal
@@ -759,8 +764,8 @@ def _codeval_one(
         if isinstance(got.get("next"), dict) and not a.wait:
             held.close()  # the job takes the lock itself
             codeval_service.start(local.home, given, local.name, a.run_command, say)
-            say(RECEIVED)
-            say(f"Measuring {local.name} in the background; `kennet codeval` shows status.")
+            say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run}). " + RECEIVED)
+            say("Measuring goes on in the background for a few hours; `kennet codeval` shows progress.")
             out.append({**row, "state": "measuring", "log": str(codeval_service.log(local.home))})
             return
         got, ended = _codeval_measure(a, local, got, row, say, afresh)
@@ -787,12 +792,7 @@ def _codeval_one(
             raise errors.APIError(
                 "the service answered with neither instructions nor done", code="unavailable", retryable=True
             )
-        say(
-            palette.paint("✓", "ok", stream)
-            + f" Sent {palette.paint(run, 'accent', stream, bold=True)} for {org}. "
-            + RECEIVED
-        )
-        say(f"Exactly what was sent: {row['sent']}. You can close this terminal.")
+        say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run}). " + RECEIVED)
         state = "done" if got.get("done") or got.get("decision") == "decline" else "sent"
     codeval_runs.keep_status(local.home, state=state, last=f"{state} at {_clock()}")
     out.append({**row, "state": state})
