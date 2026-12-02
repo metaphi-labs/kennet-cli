@@ -217,6 +217,7 @@ def test_setup_prefers_a_recipe_that_counts_its_tests_to_one_known_only_by_its_e
     progress.close()
     assert found.test == counted.test and how["report"] == "summary"
     assert [t["test"]["report"] for t in how["tries"]] == ["suite", "summary"]
+    assert [codeval.setup_try(t)["outcome"] for t in how["tries"]] == ["taken", "taken"]
     assert said[:2] == ["calc: setup try 1 of 2: building on this machine", "calc: setup try 1 of 2: testing"]
 
 
@@ -944,6 +945,7 @@ def test_a_signed_in_run_with_no_terminal_goes_end_to_end(tested, tmp_path, caps
         {"file": asked["blobs"][0], "blob": codebase_checks._tree(tested, local.tip)["money.py"][1]}
     ]
     assert sent["tip"]["tests"][0]["passed"] == 2
+    assert set(sent["stages"]) == {"tip", "commits"} and sent["setup"] == [], "where the time went, by stage"
     wire = gzip.decompress(results.calls[0].request.content).decode()
     for word in (
         "hunter2",

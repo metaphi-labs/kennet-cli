@@ -1763,6 +1763,7 @@ class Bench:
         self.box = codebase_setup.engine()
         self.found: tuple[codebase_setup.Recipe, str | None] | None = None
         self.unfound = False  # no build and test command was found: what is asked is answered `no_command`
+        self.tries: list[dict[str, Any]] = []  # each recipe tried at setup, until the batch that set up sends them
         self.by: str | None = "seller" if given is not None else None
         self.tip: dict[str, Any] = {}
         self.services: codebase_env.Services | None = None
@@ -1815,7 +1816,9 @@ class Bench:
             )
             self.done.callback(self.services.down)
             say(f"Starting {local.name}'s services…")
-            if not self.services.up()["up"]:
+            with self.steps.step("services"):
+                up = self.services.up()["up"]
+            if not up:
                 say(f"✗ {local.name}'s services did not start ({self.logs / 'services.log'})")
             elif self.services.shared:
                 codebase_setup.NETWORK[:] = ["--network", f"container:{self.services.shared}"]
@@ -1825,18 +1828,20 @@ class Bench:
                 self.found = (codebase_setup.Recipe("", "", self.given, codebase_recipes.image_for(set(tree))), box)
             return
         say(f"Setting up {local.name}…")
-        recipe, how = codebase_recipes.find(
-            lambda d, r=local.path, t=tree: codebase_checks._write(r, t, d),
-            _reader(local.path, tree),
-            set(tree),
-            "",
-            box,
-            self.logs / "setup",
-            codebase_checks.RUN_MINUTES,
-            self.cache,
-            self.steps,
-            tip=self.tip,
-        )
+        with self.steps.step("setup"):
+            recipe, how = codebase_recipes.find(
+                lambda d, r=local.path, t=tree: codebase_checks._write(r, t, d),
+                _reader(local.path, tree),
+                set(tree),
+                "",
+                box,
+                self.logs / "setup",
+                codebase_checks.RUN_MINUTES,
+                self.cache,
+                self.steps,
+                tip=self.tip,
+            )
+        self.tries = how["tries"]
         if recipe is None:
             self.unfound = True
             say(_unfound(local, self.logs / "setup", box, how["tries"]))
@@ -1891,7 +1896,7 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
     kept in the run's journal first, so a run killed part way goes on where it stopped."""
     import dataclasses
 
-    began = time.monotonic()
+    began, spent = time.monotonic(), bench.steps.spent()
     bench.open()
     ledger = codeval_runs.Run(local.home)
     plan = codebase_checks.Plan(
@@ -1948,8 +1953,7 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
         else:
             out["commits"] = [{"commit": i, "error": "no_command"} for i in nxt["commits"]]
             out["mutants"] = [{**m, "error": "no_command"} for m in mutants]
-        out["took"] = took(time.monotonic() - began)
-        return out
+        return timed(out, bench, began, spent)
     # The tip first: a tip that fails answers the batch alone, and nothing else is run.
     raw = ran([], []) if nxt["tip"] and (nxt["commits"] or mutants) else None
     failed = raw is not None and "error" in tip(raw.get("tip"), key, source)
@@ -1979,7 +1983,32 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
         out["tip"] = tip(raw.get("tip") if raw else None, key, source)
         if "error" in out["tip"]:
             out.update(commits=[], mutants=[], blobs=[])
+    return timed(out, bench, began, spent)
+
+
+STAGES = ("setup", "services", "tip", "commits")
+
+
+def timed(out: dict[str, Any], bench: Bench, began: float, spent: dict[str, float]) -> dict[str, Any]:
+    """A batch's results with where its time went: its wall clock, by stage, and each recipe tried at setup, in the
+    batch that set up; all as the schema's buckets."""
+    now = bench.steps.spent()
+    out["stages"] = {k: took(now[k] - spent.get(k, 0)) for k in STAGES if now.get(k, 0) > spent.get(k, 0)}
+    out["setup"] = [setup_try(t) for t in bench.tries][: schema.defs()["Results"]["properties"]["setup"]["maxItems"]]
+    bench.tries = []
     out["took"] = took(time.monotonic() - began)
+    return out
+
+
+def setup_try(raw: dict[str, Any]) -> dict[str, Any]:
+    """One recipe tried at setup as sent: how it ended, how long its build and tests ran, and what counted them."""
+    out: dict[str, Any] = {"outcome": raw["outcome"]}
+    if "build" in raw:
+        out["build"] = took(raw["build"]["seconds"])
+    if "test" in raw:
+        out["test"] = took(raw["test"]["seconds"])
+        if raw["test"].get("report"):
+            out["report"] = raw["test"]["report"]
     return out
 
 

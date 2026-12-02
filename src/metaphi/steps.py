@@ -62,6 +62,10 @@ class Steps:
             for k, v in other.total.items():
                 self.total[k] += v
 
+    def spent(self) -> dict[str, float]:
+        with self.lock:
+            return dict(self.total)
+
     def seconds(self) -> dict[str, int]:
         with self.lock:
             return {k: round(v) for k, v in sorted(self.total.items())}
