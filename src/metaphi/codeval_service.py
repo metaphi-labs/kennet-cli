@@ -174,6 +174,7 @@ def unit(home: Path, argv: list[str], label: str) -> str:
         "KillMode=mixed",  # a stop signals kennet, which puts its containers away; the rest is killed after
         f"TimeoutStopSec={STOP_SECONDS}",
         "Restart=no",
+        "SuccessExitStatus=130 143",  # stopped by a signal, as kennet exits then: a stop, not a failure
         "",
         "[Install]",
         "WantedBy=default.target",  # with lingering on, at boot until the run ends
@@ -272,6 +273,7 @@ def remove(home: Path, own: bool = False) -> None:
         _ok(["systemctl", "--user", "disable", f"{name(home)}.service"])
         path.unlink(missing_ok=True)
         _ok(["systemctl", "--user", "daemon-reload"])
+        _ok(["systemctl", "--user", "reset-failed", f"{name(home)}.service"])
 
 
 def stop(home: Path) -> None:
