@@ -117,7 +117,6 @@ class Recipe:
     build: str
     test: str
     image: str | None = None
-    uncounted: str = ""
 
 
 def allowed(env: dict[str, str]) -> dict[str, str]:
@@ -346,7 +345,6 @@ Why = Literal[
     "build_failed",
     "tests_timeout",
     "tests_failed",
-    "no_test_count",
     "pass_fraction",
     "tracked_file_changed",
     "no_image",
@@ -391,6 +389,7 @@ def _tried(
     junit_of: Callable,
     cache: Path | None = None,
     record: list[dict[str, Any]] | None = None,
+    began: Callable[[str], None] = lambda _step: None,
 ) -> tuple[str, str | bool, Why | None, str | None]:
     from metaphi.codebase_checks import _ran, _tested
 
@@ -399,6 +398,7 @@ def _tried(
     if record is not None:
         record.append(ran)
     held = _held(src)
+    began("setup+build")
     try:
         shell = Shell(engine, recipe.image, src, junit, cache=cache)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
@@ -414,6 +414,8 @@ def _tried(
             ("test", recipe.test),
         ):
             log = logs / f"try-{turn:02d}.{step}.log"
+            if step == "test":
+                began(step)
             with log.open("wb") as f:
                 code, took = run(shell.line(command, tests), shell.src, shell.env(tests), run_minutes * 60, f)
             if step == "test":
@@ -433,16 +435,10 @@ def _tried(
             if passed < FLOOR * counted:
                 return no("pass_fraction", f"{passed} of {counted} tests passed, under {FLOOR:.0%}")
             note = f"{counted} tests counted ({report}), {passed} passed"
-        elif not recipe.uncounted:
-            return no(
-                "tests_failed" if code else "no_test_count",
-                "no tests were counted: write JUnit into $KENNET_JUNIT or keep the runner's summary line in the "
-                "output; only where the suite can give neither, say why in `uncounted`",
-            )
         elif code != 0:
             return no("tests_failed", "the tests failed, and nothing counted them")
         else:
-            note = "not counted: the exit code alone is used"
+            note = "not counted: the suite's exit code alone is used"
         image = shell.keep() if engine else ""
         if engine and not image:
             return no("no_image", "the container could not be kept as an image")

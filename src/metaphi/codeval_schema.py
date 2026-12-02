@@ -156,6 +156,14 @@ def _step(v: dict[str, Any]) -> str | None:
     return None
 
 
+def _test_run(v: dict[str, Any]) -> str | None:
+    if v.get("report") == "suite" and (
+        v.get("reported") is not None or v.get("passed") is not None or v.get("outcomes")
+    ):
+        return "a run known only by its suite's exit code counts no tests"
+    return _step(v)
+
+
 def _side(v: dict[str, Any]) -> str | None:
     if v.get("build") is not None and v["build"]["step"] in TEST_STEPS:
         return "a build ends before the tests"
@@ -221,7 +229,7 @@ def _profile(v: dict[str, Any]) -> str | None:
 
 RULES = {
     "Step": _step,
-    "TestRun": _step,
+    "TestRun": _test_run,
     "Side": _side,
     "Pre": _side,
     "Tip": _tip,

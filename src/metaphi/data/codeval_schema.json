@@ -2882,7 +2882,8 @@
       {
        "enum": [
         "junit",
-        "summary"
+        "summary",
+        "suite"
        ],
        "type": "string"
       },

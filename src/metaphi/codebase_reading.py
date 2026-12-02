@@ -39,11 +39,6 @@ def _unittest(t: str) -> tuple[int, int] | None:
     return int(total), int(total) - bad
 
 
-def _summed(pattern: str, t: str, total: str, passed: str) -> tuple[int, int] | None:
-    found = list(re.finditer(pattern, t, re.MULTILINE))
-    return (sum(_n(m, total) for m in found), sum(_n(m, passed) for m in found)) if found else None
-
-
 def _last(pattern: str, t: str, total: str, *failed: str) -> tuple[int, int] | None:
     found = list(re.finditer(pattern, t, re.MULTILINE))
     if not found:
@@ -75,6 +70,37 @@ def _meson(t: str) -> tuple[int, int] | None:
         int(m.group(1)) for m in re.finditer(r"^(?:Fail|Unexpected Pass|Timeout):\s+(\d+)\s*$", rest, re.MULTILINE)
     )
     return int(ok[-1].group(1)) + bad, int(ok[-1].group(1))
+
+
+def _automake(t: str) -> tuple[int, int] | None:
+    """Automake's test harness, summed over its summaries: PASS and XFAIL passed; FAIL, XPASS and ERROR failed."""
+    blocks = list(re.finditer(r"^# TOTAL: +\d+\s*\n((?:# [A-Z]+: +\d+\s*\n?)+)", t, re.MULTILINE))
+    if not blocks:
+        return None
+    got = {"PASS": 0, "XFAIL": 0, "FAIL": 0, "XPASS": 0, "ERROR": 0}
+    for m in blocks:
+        for k, n in re.findall(r"^# ([A-Z]+): +(\d+)", m.group(1), re.MULTILINE):
+            if k in got:
+                got[k] += int(n)
+    passed = got["PASS"] + got["XFAIL"]
+    return passed + got["FAIL"] + got["XPASS"] + got["ERROR"], passed
+
+
+DEJAGNU = re.compile(
+    r"^[ \t]*(?:# of )?(?P<k>expected[ \t]+(?:passes|failures)|unexpected[ \t]+(?:passes|successes|failures)|"
+    r"unresolved[ \t]+testcases)[ \t]*:?[ \t]+(?P<n>\d+)[ \t]*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def _dejagnu(t: str) -> tuple[int, int] | None:
+    """DejaGnu's summaries ("# of expected passes", or "Expected passes:"), summed: expected passes and expected
+    failures (XFAIL) passed; unexpected failures, unexpected passes (XPASS) and unresolved failed."""
+    found = [(" ".join(m.group("k").lower().split()), int(m.group("n"))) for m in DEJAGNU.finditer(t)]
+    if not found:
+        return None
+    passed = sum(n for k, n in found if k in ("expected passes", "expected failures"))
+    return passed + sum(n for k, n in found if k not in ("expected passes", "expected failures")), passed
 
 
 def _cargo(t: str) -> tuple[int, int] | None:
@@ -236,7 +262,8 @@ READERS = (
     _unittest,
     lambda t: _last(r"^\d+% tests passed, (?P<f>\d+) tests? failed out of (?P<n>\d+)", t, "n", "f"),
     _meson,
-    lambda t: _summed(r"^# TOTAL: (?P<n>\d+)\s*\n# PASS: +(?P<p>\d+)", t, "n", "p"),
+    _automake,
+    _dejagnu,
     _cargo,
     _go,
     _maven,

@@ -307,7 +307,7 @@ def _tested(
         report, counts = "summary", found.counts
     else:
         counts = reading.counted(log)
-        report = "summary" if counts else None
+        report = "summary" if counts else "suite" if code is not None else None
     why = extract.classify("test", code, log, found, counts, took, limit_s)
     return _classed(
         {
@@ -374,7 +374,7 @@ def _ran_side(
 ) -> dict[str, Any]:
     junit = shell.junit
     peaks = peaks if peaks is not None and not shell.name else None  # in a container, its cgroup counts instead
-    if not recipe:
+    if not recipe or not (recipe.setup or recipe.build):
         build = None
     elif recipe.image:
         build = (
@@ -383,7 +383,7 @@ def _ran_side(
         )
     else:
         build = f"({recipe.setup or 'true'}) && ({extract.structured(recipe.build or 'true')})"
-    test = extract.structured(recipe.test) if recipe else plan.test
+    test = plan.test if plan.test is not None else extract.structured(recipe.test)
     tests = env.get("KENNET_TESTS", "")
     side: dict[str, Any] = {"tests": []}
     seconds = plan.run_minutes * 60
@@ -892,7 +892,9 @@ def _checks(
             with (
                 tempfile.TemporaryDirectory(prefix="kennet-test-", ignore_cleanup_errors=True) as scratch,
                 plan.steps.step("tip"),
+                live.heartbeat(say, board.stream) as at,
             ):
+                at("", f"{name}: the latest commit is still building and testing")
                 measured = _side(
                     repo,
                     _tree(repo, tip),

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import shutil
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import IO
 
 from metaphi import palette
@@ -122,6 +123,36 @@ class Board:
                 self._say(line)
 
 
+@contextlib.contextmanager
+def heartbeat(
+    say: Callable[[str], None], stream: IO[str] | None, every: float = 60.0, clock: Callable[[], float] = time.monotonic
+) -> Iterator[Callable[[str, str], None]]:
+    """`at(line, still)` says `line` (if any) as a step starts. Where `stream` is not a terminal, every `every` seconds
+    the step runs on, `still` is said with the minutes since it started; on a terminal, nothing more."""
+    now: list = ["", clock()]
+    stop = threading.Event()
+
+    def at(line: str, still: str) -> None:
+        now[:] = [still, clock()]
+        if line:
+            say(line)
+
+    def loop() -> None:
+        while not stop.wait(every):
+            if now[0]:
+                say(f"{now[0]}, {int(clock() - now[1]) // 60}m elapsed")
+
+    thread = None if _terminal(stream) else threading.Thread(target=loop, daemon=True)
+    if thread:
+        thread.start()
+    try:
+        yield at
+    finally:
+        stop.set()
+        if thread:
+            thread.join()
+
+
 def _terminal(stream: IO[str] | None) -> bool:
     try:
         return bool(stream and stream.isatty())
@@ -146,4 +177,4 @@ def _cut(line: str, width: int) -> str:
     return "".join(out)
 
 
-__all__ = ["Board", "clock_text"]
+__all__ = ["Board", "clock_text", "heartbeat"]

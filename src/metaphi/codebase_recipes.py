@@ -8,11 +8,12 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import yaml
 
-from metaphi.codebase_setup import Recipe, Why, _tried
+from metaphi import live
+from metaphi.codebase_setup import Recipe, Why, _tried, forget
 from metaphi.steps import NONE, Steps
 
 try:
@@ -124,7 +125,8 @@ def _split(lines: list[str]) -> tuple[list[str], list[str], str] | None:
     return [x for x in before if x not in build], build, lines[at]
 
 
-def _fallback(paths: set[str]) -> str:
+def image_for(paths: set[str]) -> str:
+    """The image for this repository's language, by its build files; a general build image where none names one."""
     for marker, image in (
         ("go.mod", GO),
         ("Cargo.toml", RUST),
@@ -173,7 +175,7 @@ def _image_of(uses: list[tuple[str, dict]], matrix: dict, paths: set[str]) -> st
             return f"rocker/r-ver:{v}"
         if name == "subosito/flutter-action":
             return FLUTTER
-    return _fallback(paths)
+    return image_for(paths)
 
 
 def _github(body: bytes, paths: set[str]) -> list[Recipe]:
@@ -235,7 +237,7 @@ def _gitlab(body: bytes, paths: set[str]) -> list[Recipe]:
         setup, build, test = got
         out.append(
             Recipe(
-                _script(setup), _script(build), _script([test]), named(job.get("image")) or image or _fallback(paths)
+                _script(setup), _script(build), _script([test]), named(job.get("image")) or image or image_for(paths)
             )
         )
     return out
@@ -262,7 +264,7 @@ def _travis(body: bytes, paths: set[str]) -> list[Recipe]:
         "java": f"maven:3-eclipse-temurin-{JDK}",
         "c": C,
         "cpp": C,
-    }.get(lang) or _fallback(paths)
+    }.get(lang) or image_for(paths)
     return [
         Recipe(
             _script(lines("before_install") + lines("install")), _script(lines("before_script")), _script(test), image
@@ -357,7 +359,6 @@ def _shimmed(r: Recipe) -> Recipe:
         f"{path} && {r.build}",
         f"{path} && {r.test}",
         r.image,
-        r.uncounted,
     )
 
 
@@ -565,7 +566,10 @@ def find(
     steps: Steps = NONE,
     skip: Recipe | None = None,
     tip: dict[str, Any] | None = None,
+    stream: IO[str] | None = None,
 ) -> tuple[Recipe | None, dict[str, Any]]:
+    """The first recipe whose build and tests pass, trying at most TRIES; one that counts its tests beats one that
+    gives only the suite's exit code. Each try is said as it starts, and how long it has run while it is silent."""
     from metaphi.codebase_checks import _junit, _run
 
     started = time.monotonic()
@@ -584,36 +588,49 @@ def find(
     tried = 0
     tries: list[dict[str, Any]] = []
     scratch = Path(tempfile.mkdtemp(prefix="kennet-setup-"))
+    of = min(len(chosen), TRIES)
     try:
-        for r in chosen[:TRIES]:
-            if time.monotonic() - started > MINUTES * 60:
-                break
-            tried += 1
-            src, junit = scratch / f"try-{tried:02d}" / "src", scratch / f"try-{tried:02d}" / "junit"
-            write(src)
-            junit.mkdir(parents=True)
-            with steps.step("setup_proposals", turn=tried):
-                said, kept, why_, report_ = _tried(
-                    r, engine, (src, junit), tests, logs, tried, run_minutes, _run, _junit, cache, tries
-                )
-            if kept is False:
-                why = why if found else why_
-            else:
-                ran = int(m.group(1)) if (m := COUNTED.search(said.rsplit("\ntaken.", 1)[-1])) else 0
-                if ran > best:
-                    found, best, report = Recipe(r.setup, r.build, r.test, kept or None, r.uncounted), ran, report_
-                    if tip is not None:
-                        took = tries[-1]
-                        tip.clear()
-                        tip.update(
-                            {
-                                **({"build": took["build"]} if "build" in took else {}),
-                                "tests": [took["test"]] if "test" in took else [],
-                            }
-                        )
-                if ran >= suite:
+        with live.heartbeat(say, stream) as at:
+            for r in chosen[:TRIES]:
+                if time.monotonic() - started > MINUTES * 60:
                     break
-            shutil.rmtree(scratch / f"try-{tried:02d}", ignore_errors=True)
+                tried += 1
+                src, junit = scratch / f"try-{tried:02d}" / "src", scratch / f"try-{tried:02d}" / "junit"
+                write(src)
+                junit.mkdir(parents=True)
+                head, where = f"setup try {tried} of {of}", f"in {r.image}" if r.image else "on this machine"
+
+                def began(step: str, head: str = head, where: str = where) -> None:
+                    if step == "test":
+                        at(f"{head}: testing", f"{head}: tests still running")
+                    else:
+                        at(f"{head}: building {where}", f"{head}: build still running")
+
+                with steps.step("setup_proposals", turn=tried):
+                    said, kept, why_, report_ = _tried(
+                        r, engine, (src, junit), tests, logs, tried, run_minutes, _run, _junit, cache, tries, began
+                    )
+                if kept is False:
+                    why = why if found else why_
+                else:
+                    ran = int(m.group(1)) if (m := COUNTED.search(said.rsplit("\ntaken.", 1)[-1])) else 0
+                    if ran > best:
+                        forget(engine, [found.image] if found and found.image else [])
+                        found, best, report = Recipe(r.setup, r.build, r.test, kept or None), ran, report_
+                        if tip is not None:
+                            took = tries[-1]
+                            tip.clear()
+                            tip.update(
+                                {
+                                    **({"build": took["build"]} if "build" in took else {}),
+                                    "tests": [took["test"]] if "test" in took else [],
+                                }
+                            )
+                    else:
+                        forget(engine, [kept] if kept else [])
+                    if ran >= suite:
+                        break
+                shutil.rmtree(scratch / f"try-{tried:02d}", ignore_errors=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     if found:
@@ -631,4 +648,4 @@ def find(
     }
 
 
-__all__ = ["candidates", "contained", "find", "from_ci", "hosted"]
+__all__ = ["candidates", "contained", "find", "from_ci", "hosted", "image_for"]

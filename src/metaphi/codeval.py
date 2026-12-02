@@ -1721,17 +1721,21 @@ def _engine_version(engine: str) -> str:
     return ""
 
 
-def _undetected(local: Local, logs: Path, box: str | None) -> codebase_checks.Stuck:
-    """No build and test recipe worked: name a missing tool when the tries' logs show one."""
+def _undetected(local: Local, logs: Path, box: str | None, tries: list[dict[str, Any]]) -> codebase_checks.Stuck:
+    """No build and test recipe worked: name a missing tool when the tries' logs show one, and say so when some built
+    and ran their tests, which failed."""
     import shlex
 
     tool = next((t for f in sorted(logs.glob("*.log")) if (t := reading.missing(f))), None)
+    tested = sum("test" in t for t in tries)
+    step = f"give the command that builds and tests it: kennet codeval {shlex.quote(local.given)} -- '<command>'"
     if tool and not box:
         said = f"could not build {local.name}: {tool} is missing on this machine"
         step = f"install {tool} (or start Docker or Podman), then run the same command again"
+    elif tested:
+        said = f"{local.name} builds, but its tests failed each way they were run ({tested} of {len(tries)} tries)"
     else:
         said = f"could not find how to build and test {local.name}"
-        step = f"give the command that builds and tests it: kennet codeval {shlex.quote(local.given)} -- '<command>'"
     return codebase_checks.Stuck(said, code="test_command_missing", next_step=step)
 
 
@@ -1744,7 +1748,7 @@ class Bench:
         from metaphi import codebase_setup
 
         self.local, self.given, self.say = local, given, say
-        self.box = codebase_setup.engine() if given is None else None
+        self.box = codebase_setup.engine()
         self.found: tuple[codebase_setup.Recipe, str | None] | None = None
         self.by: str | None = "seller" if given is not None else None
         self.tip: dict[str, Any] = {}
@@ -1764,7 +1768,7 @@ class Bench:
         from metaphi import codebase_recipes, codebase_setup
 
         local, say, box = self.local, self.say, self.box
-        if self.given is None and not box:
+        if not box:
             say("No Docker or Podman: running on this machine")
         self.done.callback(codebase_setup.forget, box, self.images)
         if box:
@@ -1799,24 +1803,27 @@ class Bench:
                 say(f"✗ {local.name}'s services did not start ({self.logs / 'services.log'})")
             elif self.services.shared:
                 codebase_setup.NETWORK[:] = ["--network", f"container:{self.services.shared}"]
+        tree = codebase_checks._tree(local.path, local.tip)
         if self.given is not None:
+            if box:
+                self.found = (codebase_setup.Recipe("", "", self.given, codebase_recipes.image_for(set(tree))), box)
             return
         say(f"Setting up {local.name}…")
-        tree = codebase_checks._tree(local.path, local.tip)
-        recipe, _how = codebase_recipes.find(
+        recipe, how = codebase_recipes.find(
             lambda d, r=local.path, t=tree: codebase_checks._write(r, t, d),
             _reader(local.path, tree),
             set(tree),
             "",
             box,
             self.logs / "setup",
-            say,
+            lambda line: say(f"{local.name}: {line}"),
             codebase_checks.RUN_MINUTES,
             self.cache,
             tip=self.tip,
+            stream=stream,
         )
         if recipe is None:
-            raise _undetected(local, self.logs / "setup", box)
+            raise _undetected(local, self.logs / "setup", box, how["tries"])
         if recipe.image:
             self.images.append(recipe.image)
         self.found = (recipe, box)

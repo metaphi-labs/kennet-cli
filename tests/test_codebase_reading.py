@@ -26,6 +26,14 @@ from metaphi import codebase_reading
         ),
         ("# TOTAL: 10\n# PASS:  9\n# SKIP:  0\n# XFAIL: 0\n# FAIL:  1\n# TOTAL: 5\n# PASS:  5\n", (15, 14)),
         (
+            (
+                "PASS : $test_faidx -i test/faidx/faidx.fa\n\nExpected   passes:   25\nUnexpected passes:   0\n"
+                "Expected   failures: 0\nUnexpected failures: 0\n\nExpected   passes:   3\nUnexpected passes:   0\n"
+                "Expected   failures: 1\nUnexpected failures: 1\n"
+            ),
+            (30, 29),
+        ),
+        (
             "test result: ok. 3 passed; 0 failed; 0 ignored\ntest result: FAILED. 1 passed; 2 failed; 0 ignored\n",
             (6, 4),
         ),
