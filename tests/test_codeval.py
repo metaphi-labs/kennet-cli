@@ -1885,3 +1885,59 @@ def test_sigterm_ends_the_unit_running_and_starts_no_other(tested, tmp_path, cap
     assert not (local.home / codeval_runs.JOURNAL).exists(), "a unit cut short is never kept as finished"
     assert codeval_runs.status(local.home)["state"] == "stopped" and not codeval_runs.in_flight(local.home)
     assert "Stopped falcon_calc; its containers and networks are removed." in capsys.readouterr().out
+
+
+def _mainframe_repo(tmp_path, **files: str):
+    r = tmp_path / "ledger_cbl"
+    r.mkdir()
+    git(r, "init", "-q", "-b", "main")
+    for name, body in {
+        "src/LEDGER.cbl": "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. LEDGER.\n",
+        **files,
+    }.items():
+        (r / name).parent.mkdir(parents=True, exist_ok=True)
+        (r / name).write_text(body)
+    git(r, "add", ".")
+    git(r, "commit", "-qm", "ledger")
+    return r
+
+
+def test_a_mainframe_codebase_says_its_batch_and_online_work(tmp_path):
+    jobs = _mainframe_repo(tmp_path, **{"jcl/RUNLEDG": "//RUNLEDG  JOB (ACCT),'LEDGER'\n//STEP1 EXEC PGM=LEDGER\n"})
+    assert codeval.mainframe(jobs) == {"batch": True, "online": False}
+    git(jobs, "rm", "-rq", "jcl")
+    (jobs / "src/MENU.cbl").write_text("           EXEC CICS SEND MAP('MENU') END-EXEC.\n")
+    git(jobs, "add", ".")
+    git(jobs, "commit", "-qm", "online")
+    assert codeval.mainframe(jobs) == {"batch": False, "online": True}
+    git(jobs, "rm", "-rq", "src")
+    (jobs / "calc.py").write_text("x = 1\n")
+    git(jobs, "add", ".")
+    git(jobs, "commit", "-qm", "no cobol")
+    assert codeval.mainframe(jobs) is None
+
+
+@respx.mock
+def test_a_cobol_codebase_with_neither_jcl_nor_cics_is_not_eligible_and_sends_nothing(tmp_path, capsys):
+    r = _mainframe_repo(tmp_path)
+    _signed_in()
+    posted = respx.post(f"{API}/codeval").respond(json={"run": "cv_1", "object": "codeval", "decision": "decline"})
+    assert cli.main(["codeval", "--wait", str(r), "--harwell", "--", "true"]) == 0
+    assert "No JCL found. Codebase not eligible." in capsys.readouterr().out and not posted.called
+
+
+@respx.mock
+def test_a_cobol_codebase_asks_before_harwell_and_a_no_sends_nothing(tmp_path, capsys, monkeypatch):
+    r = _mainframe_repo(tmp_path, **{"jcl/RUNLEDG.jcl": "//RUNLEDG  JOB (ACCT),'LEDGER'\n"})
+    _signed_in()
+    posted = respx.post(f"{API}/codeval").respond(json={"run": "cv_1", "object": "codeval", "decision": "decline"})
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda q: asked.append(q) or "n")
+    assert cli.main(["codeval", "--wait", str(r), "--", "true"]) == 0
+    assert asked == [codeval.HARWELL_ASK + " "] and not posted.called
+    capsys.readouterr()
+    assert cli.main(["codeval", "--wait", str(r), "--json", "--", "true"]) == 6
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert (error["code"], error["message"]) == ("harwell_consent", codeval.HARWELL_ASK)
+    assert error["next_step"].endswith("--json --harwell -- true") and not posted.called

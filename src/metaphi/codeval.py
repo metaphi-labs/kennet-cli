@@ -1167,6 +1167,26 @@ def _name_of(given: str, n: int, used: set[str]) -> str:
 
 DOCS = "https://docs.metaphi.ai/kennet/data-licensing/codeval#data-collected"
 
+COBOL_SOURCE = (".cbl", ".cob", ".cobol")
+HARWELL_ASK = "COBOL codebases need to run on Harwell, our mainframe toolchain. Do you want to continue? Y/N?"
+NO_JCL = "No JCL found. Codebase not eligible."
+JOB_CARD = r"^//[A-Z0-9#@$]{1,8}[[:space:]]+JOB([[:space:]]|$)"
+CICS = r"EXEC[[:space:]]+CICS"
+
+
+def mainframe(repo: Path, at: str = "HEAD") -> dict[str, bool] | None:
+    """What of a mainframe codebase the commit `at` holds: None with no COBOL source; else whether it has batch work
+    (a JCL member with a JOB card) and online work (a program that calls CICS)."""
+    names = _out(repo, "ls-tree", "-r", "--name-only", "-z", at).split(b"\0")
+    if not any(n.decode("utf-8", "surrogateescape").lower().endswith(COBOL_SOURCE) for n in names if n):
+        return None
+    return {"batch": _holds(repo, at, JOB_CARD), "online": _holds(repo, at, CICS, "-i")}
+
+
+def _holds(repo: Path, at: str, pattern: str, *flags: str) -> bool:
+    grep = _git(repo, "grep", "-I", "-q", "-E", *flags, pattern, at)
+    return subprocess.run(grep, capture_output=True, env=_ENV, check=False).returncode == 0
+
 
 class Local:
     """One repository as this machine holds it: what the measurements need and what is never sent (its paths, its
