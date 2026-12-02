@@ -24,7 +24,7 @@ def progress(home: Path, now: float) -> dict[str, Any]:
     st, job = codeval_runs.status(home), codeval_runs.job(home)
     name = st.get("name") or job.get("name") or home.name
     state = st.get("state") or "measuring"
-    if state not in ENDED and not codeval_runs.in_flight(home) and not _alive(job.get("pid")):
+    if state not in ENDED and not codeval_runs.in_flight(home) and not _alive(job):
         state = "paused"
     asked = st.get("asked") or {}
     units: list[tuple[str, int, int]] = []
@@ -49,8 +49,11 @@ def progress(home: Path, now: float) -> dict[str, Any]:
     }
 
 
-def _alive(pid: object) -> bool:
-    """Whether the process that last held the run is running: the job, or this terminal until the job takes over."""
+def _alive(job: dict[str, Any]) -> bool:
+    """Whether the run's job is running, or launched and not yet started: it writes its pid when it starts."""
+    pid = job.get("pid")
+    if pid is None:
+        return bool(job.get("started"))
     if not isinstance(pid, int):
         return False
     try:

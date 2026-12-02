@@ -47,3 +47,9 @@ def test_a_run_whose_job_is_gone_reads_as_stopped(tmp_path):
     assert codeval_view.render(view, 0, io.StringIO()) == [
         "linenoise: stopped. `kennet codeval` goes on where it stopped."
     ]
+
+
+def test_a_job_launched_and_not_yet_started_reads_as_measuring(tmp_path):
+    _run(tmp_path)
+    codeval_runs.keep_job(tmp_path, started=time.time(), pid=None)
+    assert codeval_view.progress(tmp_path, time.time())["state"] == "measuring"
