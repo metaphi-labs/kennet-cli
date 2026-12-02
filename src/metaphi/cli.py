@@ -506,6 +506,9 @@ def codebase_hours(h: float) -> str:
     return about(h * 3600).removeprefix("about ")
 
 
+# The one thing the owner is told of the outcome, accepted or declined alike: Metaphi AI follows up by email.
+RECEIVED = "We have received your data profile. Please expect to hear back within 48 hours."
+
 IN_USE = frozenset(["key_mismatch", "profile_mismatch", "superseded", "batch_answered"])
 
 
@@ -756,10 +759,8 @@ def _codeval_one(
         if isinstance(got.get("next"), dict) and not a.wait:
             held.close()  # the job takes the lock itself
             codeval_service.start(local.home, given, local.name, a.run_command, say)
-            say(
-                f"Measuring {local.name} in the background; Metaphi AI emails you the outcome. "
-                "`kennet codeval` shows status."
-            )
+            say(RECEIVED)
+            say(f"Measuring {local.name} in the background; `kennet codeval` shows status.")
             out.append({**row, "state": "measuring", "log": str(codeval_service.log(local.home))})
             return
         got, ended = _codeval_measure(a, local, got, row, say, afresh)
@@ -780,20 +781,19 @@ def _codeval_one(
         raise
     if got is None:
         state = "held"
-    elif got.get("decision") == "decline":
-        say(f"Metaphi AI declined {local.name} ({run}); nothing more is sent for it.")
-        state = "declined"
     else:
-        if not got.get("done") and not ended:
+        # a decline ends the run here and is said as any other end: the owner hears the outcome from Metaphi AI
+        if got.get("decision") != "decline" and not got.get("done") and not ended:
             raise errors.APIError(
                 "the service answered with neither instructions nor done", code="unavailable", retryable=True
             )
         say(
-            palette.paint("✓", "ok", stream) + f" Sent {palette.paint(run, 'accent', stream, bold=True)} for {org}. "
-            "Metaphi AI will reach out if there is a commercial fit. You can close this terminal."
+            palette.paint("✓", "ok", stream)
+            + f" Sent {palette.paint(run, 'accent', stream, bold=True)} for {org}. "
+            + RECEIVED
         )
-        say(f"Exactly what was sent: {row['sent']}")
-        state = "done" if got.get("done") else "sent"
+        say(f"Exactly what was sent: {row['sent']}. You can close this terminal.")
+        state = "done" if got.get("done") or got.get("decision") == "decline" else "sent"
     codeval_runs.keep_status(local.home, state=state, last=f"{state} at {_clock()}")
     out.append({**row, "state": state})
     (local.home / codeval_runs.JOB).unlink(missing_ok=True)

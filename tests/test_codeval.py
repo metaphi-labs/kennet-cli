@@ -921,7 +921,7 @@ def test_a_signed_in_run_with_no_terminal_goes_end_to_end(tested, tmp_path, caps
     assert err.startswith(f"CodeVal measures {tested} here and sends Metaphi AI typed measurements")
     assert codeval.DOCS in err and "Signed in as sam@acme.test, sending for Acme (org_acme)" in err
     assert "falcon_calc: batch 1: building and testing the latest commit, 1 commit, 1 mutant, 1 file id" in err
-    assert "Sent cv_1 for org_acme. Metaphi AI will reach out if there is a commercial fit." in err
+    assert f"Sent cv_1 for org_acme. {cli.RECEIVED}" in err
 
     (profile,), (sent,) = _bodies(posted), _bodies(results)
     schema.check("Profile", profile)
@@ -1047,14 +1047,14 @@ def test_a_batch_larger_than_results_can_answer_is_refused(tested, tmp_path, cap
 
 
 @respx.mock
-def test_a_decline_is_said_plainly_and_nothing_more_is_run_or_sent(tested, tmp_path, capsys):
+def test_a_decline_ends_the_run_and_is_said_as_any_other_end(tested, tmp_path, capsys):
     _signed_in()
     respx.post(f"{API}/codeval").respond(json={"run": "cv_2", "object": "codeval", "decision": "decline"})
     results = respx.post(f"{API}/codeval/cv_2/results").respond(json={"done": True})
     assert cli.main(["codeval", "--wait", str(tested), "--", "exit 9"]) == 0
     out = capsys.readouterr().out
-    assert "Metaphi AI declined falcon_calc (cv_2); nothing more is sent for it." in out
-    assert not results.called and "Sent cv_2" not in out
+    assert f"Sent cv_2 for org_acme. {cli.RECEIVED}" in out
+    assert not results.called and "Metaphi AI declined" not in out
 
 
 @respx.mock
@@ -1800,7 +1800,8 @@ def test_after_the_profile_the_run_goes_on_in_the_background_and_a_rerun_says_wh
     assert cli.main(["codeval", str(tested), "--", "make test"]) == 0
     out = capsys.readouterr().out
     assert out.rstrip().endswith(
-        "Measuring falcon_calc in the background; Metaphi AI emails you the outcome. `kennet codeval` shows status."
+        "We have received your data profile. Please expect to hear back within 48 hours.\n"
+        "Measuring falcon_calc in the background; `kennet codeval` shows status."
     )
     assert posted.call_count == 1 and not results.called, "the profile is sent here; the batches by the job"
     (argv,) = _no_service
