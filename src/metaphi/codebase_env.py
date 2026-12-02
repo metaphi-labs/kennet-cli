@@ -221,7 +221,7 @@ class Services:
                 return None
 
     def _holder(self) -> str | None:
-        from metaphi.codebase_setup import hardened
+        from metaphi.codebase_setup import LABELS, hardened
 
         name = f"{self.project}-net"
         with self.log.open("ab") as f:
@@ -236,6 +236,7 @@ class Services:
                         "--network",
                         str(self.net),
                         *hardened(self.engine),
+                        *LABELS,
                         "--entrypoint",
                         "sleep",
                         SHARED_IMAGE,

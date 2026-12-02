@@ -433,10 +433,13 @@ source code, logs, file paths, author names or commit text. Public dependency na
 included. Exactly what: https://docs.metaphi.ai/kennet/data-licensing/codeval#data-collected. The
 browser sign-in is the user's one step: on exit 3 (`sign_in_required`) give them `sign_in.verification_uri` and
 `sign_in.user_code` word for word, never asking them to paste anything back, then run `next_step`
-(`kennet login --wait 300 --json`; exit 4 means still waiting, run it again) and then the `next_step` it prints. A
-run can take hours; if it stops, the same command goes on from the last finished unit. When done it prints
-`{{"org", "repos": [{{"name", "run", "state", "sent"}}]}}`: tell the user each `run` and that `sent` holds exactly
-what was sent.
+(`kennet login --wait 300 --json`; exit 4 means still waiting, run it again) and then the `next_step` it prints. Once
+the profile is sent it prints `{{"org", "repos": [{{"name", "run", "state", "sent", "log"}}]}}` with `state`
+`measuring` and exits 0: the run goes on in the background for hours, outlives the terminal and a reboot, and Metaphi
+AI follows up by email within 48 hours. The same command again prints where it stands (`batch`, `hours_left`, `last`) and
+starts nothing; `kennet codeval stop <paths>` stops it, and the same command later goes on from the last finished
+unit. `--wait` measures in the foreground until done. Tell the user each `run` and that `sent` holds exactly what was
+sent.
 
 | Exit | Meaning | Next |
 | --- | --- | --- |

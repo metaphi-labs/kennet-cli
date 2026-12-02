@@ -26,6 +26,7 @@ from metaphi.steps import NONE, Steps
 RUN_MINUTES = 30.0
 HOURS = 12.0
 RANK = {"skipped": 0, "passed": 1, "failed": 2, "error": 3}
+STOP = threading.Event()  # set when the run is stopped: every command running ends now, and no unit after it starts
 
 
 @dataclass(frozen=True)
@@ -177,20 +178,26 @@ def _run(
         start_new_session=True,
     )
     sampler = TreePeak(p.pid) if peaks is not None and os.name == "posix" else None
+    code: int | None = None
     try:
-        code: int | None = p.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        code = None
-    if sampler is not None and peaks is not None:
-        peaks.append(sampler.close())
-    if os.name == "posix":
-        try:
-            os.killpg(p.pid, 9)
-        except (ProcessLookupError, PermissionError):
-            pass
-    else:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
-    p.wait()
+        while not STOP.is_set():
+            try:
+                code = p.wait(timeout=max(0.0, min(1.0, started + seconds - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= started + seconds:
+                    break
+    finally:
+        if sampler is not None and peaks is not None:
+            peaks.append(sampler.close())
+        if os.name == "posix":
+            try:
+                os.killpg(p.pid, 9)
+            except (ProcessLookupError, PermissionError):
+                pass
+        else:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, check=False)
+        p.wait()
     if code is not None and not -255 <= code <= 255:
         code = 255
     return code, time.monotonic() - started
@@ -990,7 +997,7 @@ def _checks(
         ):
             spend(kept)
             return kept
-        if over():
+        if over() or STOP.is_set():
             return None
         label = f"{n:03d}-{shas[i][:12]}" if i in shas else f"{n:03d}"
         began = time.monotonic()
@@ -1005,7 +1012,11 @@ def _checks(
 
             got, _took = measured(("commit", i), label, attempt)
             row = {"commit": i, **got}
+            if STOP.is_set():
+                return None  # cut short by the stop: not a finished unit, never kept
         except Exception as e:  # noqa: BLE001
+            if STOP.is_set():
+                return None
             say(f"    {label}: could not run ({type(e).__name__}: {e})")
             board.end(label, False, f"{name}: {label} could not run ({n}/{len(targets)})", eta.end(n, 0.0, False))
             return {"commit": i, "broke": True}
@@ -1024,7 +1035,7 @@ def _checks(
         if ledger and (kept := ledger.get(name, "edit", key)) is not None and not _env_ended(kept.get("post")):
             spend(kept)
             return kept
-        if over():
+        if over() or STOP.is_set():
             return None
         label = f"{n:03d}-tip"
         began = time.monotonic()
@@ -1037,7 +1048,11 @@ def _checks(
 
             got, _took = measured(("edit", n), label, attempt)
             row = {**b, **got}
+            if STOP.is_set():
+                return None
         except Exception as e:  # noqa: BLE001
+            if STOP.is_set():
+                return None
             board.end(label, False, f"{name}: {label} could not run ({type(e).__name__})", eta.end(n, 0.0, False))
             return {**b, "broke": True}
         built = (row["post"].get("build") or {}).get("exit", 0)
@@ -1057,8 +1072,17 @@ def _checks(
         board.stage(
             "past commits and edits" if targets and edits else "past commits" if targets else "edits", len(units)
         )
-        with concurrent.futures.ThreadPoolExecutor(at_once) as pool, plan.steps.step("commits", at_once=at_once):
-            got = list(pool.map(lambda u: u[0](u[1], u[2]), units))
+        # Not `with ThreadPoolExecutor`: on a stop its exit would wait for every queued unit. A stop ends the
+        # commands running, drops the units queued, and waits only for the running ones to put their containers away.
+        pool = concurrent.futures.ThreadPoolExecutor(at_once)
+        try:
+            with plan.steps.step("commits", at_once=at_once):
+                got = list(pool.map(lambda u: u[0](u[1], u[2]), units))
+        except BaseException:
+            STOP.set()
+            raise
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
         rows, done = got[: len(targets)], got[len(targets) :]
         board.close(
             "; ".join(

@@ -42,7 +42,7 @@ def test_login_is_the_code_flow_with_pkce_back_to_this_machine(home, browser):
     assert got["email"] == "alice@example.test" and said[0] == "Opening your browser to sign in…"
     browser.settle()
     asked = browser.asked
-    assert browser.opened[0].startswith(f"{A}/oauth/authorize?") and said[1].endswith(browser.opened[0])
+    assert browser.opened[0].startswith(f"{A}/oauth/authorize?") and len(said) == 1  # the address only if no browser
     assert (asked["response_type"], asked["client_id"], asked["code_challenge_method"]) == (
         "code",
         "metaphi-cli",

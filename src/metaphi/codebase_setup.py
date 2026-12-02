@@ -21,6 +21,8 @@ SHOWN = 6000
 
 CACHE = "/kennet/cache"
 NETWORK: list[str] = []
+LABEL = "ai.metaphi.kennet.codeval"
+LABELS: list[str] = []  # `--label ai.metaphi.kennet.codeval=<clone>` on every container and network a run makes
 PIDS = 8192
 CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID")
 KEPT_ENV = frozenset(
@@ -206,6 +208,7 @@ class Shell:
                     "--name",
                     name,
                     *hardened(engine, memory),
+                    *LABELS,
                     "-v",
                     f"{src}:/work",
                     "-v",
@@ -336,6 +339,21 @@ class Shell:
             self.name = None
 
 
+def sweep(engine: str, clone: str) -> None:
+    """Remove every container and network a run of this clone made that is still there, as after a run was killed
+    outright."""
+    label = f"label={LABEL}={clone}"
+    for listed, removed in ((["ps", "-aq"], ["rm", "-f"]), (["network", "ls", "-q"], ["network", "rm"])):
+        try:
+            got = subprocess.run(
+                [engine, *listed, "--filter", label], capture_output=True, text=True, timeout=60, check=False
+            )
+            if ids := got.stdout.split():
+                subprocess.run([engine, *removed, *ids], capture_output=True, timeout=600, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+
+
 def forget(engine: str | None, images: list[str]) -> None:
     for tag in images:
         if engine and tag.startswith("kennet-setup:"):
@@ -456,4 +474,4 @@ def _tried(
         shell.close()
 
 
-__all__ = ["Recipe", "Shell", "engine", "forget"]
+__all__ = ["Recipe", "Shell", "engine", "forget", "sweep"]

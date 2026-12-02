@@ -383,9 +383,10 @@ def login(
         if config.load().get("step_up"):
             asked["max_age"] = str(STEP_UP_MAX_AGE_S)
         page = f"{base}/oauth/authorize?{urlencode(asked)}"
-        webbrowser.open(page)
-        say("Opening your browser to sign in\u2026")
-        say(f"If it did not open, go to: {page}")
+        if webbrowser.open(page):
+            say("Opening your browser to sign in\u2026")
+        else:
+            say(f"Sign in at: {page}")
         got = back.wait(time.time() + (SIGN_IN_S if wait_s is None else min(SIGN_IN_S, wait_s)))
     finally:
         back.close()

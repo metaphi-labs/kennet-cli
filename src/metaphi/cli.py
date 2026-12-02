@@ -433,6 +433,11 @@ def _codeval_signin(a: argparse.Namespace, say: Callable[[str], None], stream: I
             )
             e.context = {"sign_in": sign_in, "sends": codeval.DOCS}
             raise e
+    elif not a.no_browser and not accounts.headless():
+        # a browser on this machine: sign in there and come back here, with no code to type (RFC 8252)
+        accounts.login(say=say, device=False)
+        codeval.key_ready()
+        return
     else:
         started = accounts.pending()
         if started is None:
@@ -460,8 +465,7 @@ def _signed_line(stream: IO[str]) -> str:
     cfg = config.load()
     org = cfg.get("org") or "your organization"
     named = cfg.get("org_name")
-    who = f"{named} ({org})" if named and named != org else org
-    return palette.paint("\u2713", "ok", stream) + f" Signed in as {cfg.get('email') or 'you'}, sending for {who}"
+    return palette.paint("\u2713", "ok", stream) + f" {cfg.get('email') or 'Signed in'} \u00b7 {named or org}"
 
 
 _PATH = re.compile(r" \((/[^)]*)\)")
@@ -506,6 +510,9 @@ def codebase_hours(h: float) -> str:
     return about(h * 3600).removeprefix("about ")
 
 
+# The one thing the owner is told of the outcome, accepted or declined alike: Metaphi AI follows up by email.
+RECEIVED = "We have received your data profile. Please expect to hear back within 48 hours."
+
 IN_USE = frozenset(["key_mismatch", "profile_mismatch", "superseded", "batch_answered"])
 
 
@@ -529,23 +536,167 @@ def _outlive_terminal() -> None:
     signal.signal(signal.SIGHUP, hung)
 
 
+class Stopped(KeyboardInterrupt):
+    """SIGINT or SIGTERM: the run ends what it is running and puts its containers and networks away first."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+@contextlib.contextmanager
+def _stoppable():
+    """SIGINT and SIGTERM stop the run: every command running ends, no unit after it starts, and the cleanup runs to
+    its end (a second signal is ignored while it does)."""
+    from metaphi import codebase_checks
+
+    def stopped(signum: int, _frame: object) -> None:
+        codebase_checks.STOP.set()
+        for s in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(s, signal.SIG_IGN)
+        raise Stopped(signum)
+
+    codebase_checks.STOP.clear()
+    before = {s: signal.signal(s, stopped) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+
+
+def _given_key(given: str) -> str:
+    """A repository as its run record is keyed: its URL, or its clone's absolute path."""
+    from metaphi import codeval
+
+    return given if codeval.is_url(given) else str(Path(given).expanduser().resolve())
+
+
+def _clock() -> str:
+    return time.strftime("%H:%M")
+
+
+def _in_flight(home: Path) -> tuple[dict[str, Any], list[str]]:
+    """Where a run in flight stands, from its own records on this machine: the row --json prints, and the lines."""
+    from metaphi import codeval_runs
+
+    job, st = codeval_runs.job(home), codeval_runs.status(home)
+    name = job.get("name") or home.name
+    row = {
+        "name": name,
+        "run": st.get("run"),
+        "state": "measuring",
+        "batch": st.get("batch"),
+        "hours_left": st.get("hours_left"),
+        "last": st.get("last"),
+        "log": job.get("log"),
+    }
+    parts = [f"batch {st['batch']}"] if st.get("batch") else []
+    if isinstance(st.get("hours_left"), (int, float)):
+        parts.append(f"{codebase_hours(float(st['hours_left']))} of build and test time left")
+    where = "in another terminal" if job.get("how") == "here" else "in the background"
+    line = f"{name}: measuring {where}" + (f", {', '.join(parts)}" if parts else "")
+    if st.get("last"):
+        line += f"; last: {st['last']}"
+    lines = [line + "."]
+    if job.get("log"):
+        lines.append(f"  Log: {job['log']}")
+    lines.append(f"  Stop: {shlex.join(['kennet', 'codeval', 'stop', job.get('given') or '.'])}")
+    return row, lines
+
+
+def _codeval_stop(a: argparse.Namespace) -> int | None:
+    """`kennet codeval stop [<path> ...]`: stop the runs measuring these repositories, and remove their jobs and
+    whatever containers and networks they made."""
+    from metaphi import codeval, codeval_runs, codeval_service
+
+    say = _progress(a)
+    keys = {_given_key(g) for g in codeval.repositories(a.paths or ["."])}
+    stopped = []
+    for home in codeval_runs.running():
+        job = codeval_runs.job(home)
+        if job.get("given") not in keys:
+            continue
+        name = job.get("name") or home.name
+        say(f"Stopping {name}…")
+        codeval_service.stop(home)
+        say(f"Stopped {name}; its containers and networks are removed. `kennet codeval` goes on where it stopped.")
+        stopped.append({"name": name, "state": "stopped"})
+    if not stopped:
+        say("Nothing is measuring " + " ".join(a.paths or ["."]) + ".")
+    if a.json:
+        print(json.dumps({"repos": stopped}, indent=2))
+    return None
+
+
 def cmd_codeval(a: argparse.Namespace) -> int | None:
     from metaphi import codeval, codeval_runs
 
+    if a.stop:
+        return _codeval_stop(a)
     say = _progress(a)
-    update.current_for(sys.argv[1:], say)
     stream = sys.stderr if a.json else sys.stdout
+    paths = codeval.repositories(a.paths or ["."])
+    if not a.background:
+        flying = {codeval_runs.job(h).get("given"): h for h in codeval_runs.running()}
+        keys = [_given_key(g) for g in paths]
+        if keys and all(k in flying for k in keys):  # in flight already: where each stands, and nothing more
+            rows = []
+            for k in keys:
+                row, lines = _in_flight(flying[k])
+                rows.append(row)
+                for line in lines:
+                    say(palette.paint(line, "dim", stream) if line[:1].isspace() else line)
+            if a.json:
+                print(json.dumps({"org": config.load().get("org"), "repos": rows}, indent=2))
+            return None
+    update.current_for(sys.argv[1:], say)
     say = codeval.say = _codeval_say(say, stream)
     codeval.stream = stream
-    paths = codeval.repositories(a.paths or ["."])
-    for line in codeval.disclosure(a.paths or ["."]):
-        say(palette.paint(line, "dim", stream))
     _codeval_signin(a, say, stream)
     say(_signed_line(stream))
     org = config.load().get("org") or "your organization"
     out: list[dict[str, Any]] = []
-    awake = False
     _outlive_terminal()
+    with _stoppable(), tempfile.TemporaryDirectory(prefix="kennet-clone-") as scratch:
+        for local in codeval.opened(paths, Path(scratch), say):
+            held = codeval_runs.hold(local.home)
+            if held is None:
+                if a.background:  # another process measures this clone: this job has nothing to do
+                    continue
+                row, lines = _in_flight(local.home)
+                out.append(row)
+                for line in lines:
+                    say(line)
+                continue
+            try:
+                _codeval_one(a, local, held, say, stream, org, out)
+            finally:
+                held.close()
+    if not out and not a.background:
+        raise errors.MetaphiError("no repository to read: give full git clones or git URLs", code="no_repository")
+    if a.json:
+        print(json.dumps({"org": org, "repos": out}, indent=2))
+    return None
+
+
+def _codeval_one(
+    a: argparse.Namespace,
+    local: Any,
+    held: IO[str],
+    say: Callable[[str], None],
+    stream: IO[str],
+    org: str,
+    out: list[dict[str, Any]],
+) -> None:
+    """One repository, under its clone's run lock: file or go on with its run; then measure it here (--wait, and the
+    background job itself), or start the job that measures it in the background and return."""
+    from metaphi import codeval, codeval_runs, codeval_service
+
+    given = _given_key(local.given)
+    codeval_runs.keep_job(local.home, given=given, name=local.name, pid=os.getpid())
+    if not a.background:
+        codeval_runs.keep_job(local.home, how="here", log=None)
 
     def afresh(local: codeval.Local, why: str) -> dict[str, Any] | None:
         """Measure afresh in place of a measurement this clone cannot go on with; None where the server allows no
@@ -570,99 +721,136 @@ def cmd_codeval(a: argparse.Namespace) -> int | None:
                 raise
             return afresh(local, "in_use")
         codeval_runs.keep_run(local.home, run=got["run"], tip=local.tip, measure=got.get("measure"))
+        codeval_runs.keep_status(local.home, last=f"profile sent at {_clock()}")
         return got
 
-    with tempfile.TemporaryDirectory(prefix="kennet-clone-") as scratch:
-        for local in codeval.opened(paths, Path(scratch), say):
-            kept = codeval_runs.run_state(local.home)
-            got = None
-            staged = codeval.pending_restart(local)
-            if kept.get("restart") == "pending" and staged is None:
-                codeval_runs.keep_run(local.home, restart=None)
-            if a.restart or staged:
-                got = codeval.restart(local, "asked" if a.restart else "pending", at="HEAD" if a.restart else staged)
-            elif kept.get("run"):
-                try:
-                    goes_on = codeval.resumed(local)
-                except errors.MetaphiError as e:
-                    if e.code != "profile_gone":
-                        raise
-                    got = afresh(local, e.code)
-                else:
-                    if goes_on:
-                        say(
-                            f"{local.name}: going on with {kept['run']}, measured against the profile it was filed with"
-                        )
-                        state = codeval.get_run(kept["run"])
-                        if state.get("measure") != kept.get("measure"):
-                            # the server's live measure is not the one this clone filed for: file the kept profile
-                            # again; the server answers the live measure when it is this profile's, else a refusal
-                            got = filed(local)
-                        else:
-                            got = _codeval_state(kept["run"], state)
-            if got is None:
-                say(f"Reading {local.name}\u2026")
-                got = filed(local)
-            if got is None:
-                continue
-            run = got["run"]
-            row = {"name": local.name, "run": run, "sent": str(local.home / "sent")}
-            bench, ended, restarted = None, False, False
+    try:
+        kept = codeval_runs.run_state(local.home)
+        got = None
+        staged = codeval.pending_restart(local)
+        if kept.get("restart") == "pending" and staged is None:
+            codeval_runs.keep_run(local.home, restart=None)
+        if a.restart or staged:
+            got = codeval.restart(local, "asked" if a.restart else "pending", at="HEAD" if a.restart else staged)
+        elif kept.get("run"):
             try:
-                while isinstance(got.get("next"), dict):
-                    if not awake:
-                        awake = bool(codeval_runs.awake(os.getpid()))
-                    bench = bench or codeval.Bench(local, a.run_command, say)
-                    nxt = got["next"]
-                    say(_batch_line(local.name, nxt))
-                    results = codeval.measured(local, bench, nxt, say)
-                    try:
-                        got, _path = codeval.send_results(local, run, results)
-                    except errors.MetaphiError as e:
-                        if e.code not in IN_USE or restarted:
-                            raise
-                        bench.close()
-                        bench, restarted = None, True
-                        if (got := afresh(local, "in_use")) is None:
-                            break
-                        run = row["run"] = got["run"]
-                        continue
-                    got.setdefault("run", run)
-                    if got.get("done") and codeval.too_slow(results):
-                        say(
-                            f"{local.name}: the latest commit's build and tests took longer than the "
-                            f"{float(nxt['run_minutes']):g}-minute limit, so Metaphi AI ended the run"
-                        )
-                    elif line := codeval.environment(local, results):
-                        say(line)
-                        ended = True
-                        break
-            finally:
-                if bench is not None:
-                    bench.close()
-            if got is None:
-                out.append({**row, "state": "held"})
-                continue
-            if got.get("decision") == "decline":
-                say(f"Metaphi AI declined {local.name} ({run}); nothing more is sent for it.")
-                out.append({**row, "state": "declined"})
-                continue
-            if not got.get("done") and not ended:
-                raise errors.APIError(
-                    "the service answered with neither instructions nor done", code="unavailable", retryable=True
-                )
+                goes_on = codeval.resumed(local)
+            except errors.MetaphiError as e:
+                if e.code != "profile_gone":
+                    raise
+                got = afresh(local, e.code)
+            else:
+                if goes_on:
+                    state = codeval.get_run(kept["run"])
+                    if state.get("state") not in ("done", "declined"):
+                        say(f"{local.name}: going on with {kept['run']}")
+                    if state.get("measure") != kept.get("measure"):
+                        # the server's live measure is not the one this clone filed for: file the kept profile
+                        # again; the server answers the live measure when it is this profile's, else a refusal
+                        got = filed(local)
+                    else:
+                        got = _codeval_state(kept["run"], state)
+        if got is None:
+            say(f"Reading {local.name}…")
+            got = filed(local)
+        if got is None:
+            codeval_runs.keep_status(local.home, state="held")
+            return
+        run = got["run"]
+        row = {"name": local.name, "run": run, "sent": str(local.home / "sent")}
+        codeval_runs.keep_status(local.home, state="measuring", run=run, error=None)
+        if isinstance(got.get("next"), dict) and not a.wait:
+            held.close()  # the job takes the lock itself
+            codeval_service.start(local.home, given, local.name, a.run_command, say)
+            say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run}). " + RECEIVED)
+            say("Measuring goes on in the background for a few hours; `kennet codeval` shows progress.")
+            out.append({**row, "state": "measuring", "log": str(codeval_service.log(local.home))})
+            return
+        got, ended = _codeval_measure(a, local, got, row, say, afresh)
+    except Stopped:
+        if a.background and not (local.home / codeval_runs.STOPPING).exists():
+            # the machine shuts down or the user logs out: the job goes on at the next start
+            codeval_runs.keep_status(local.home, state="paused", last=f"paused at {_clock()}")
+        else:
+            codeval_runs.keep_status(local.home, state="stopped", last=f"stopped at {_clock()}")
             say(
-                palette.paint("\u2713", "ok", stream)
-                + f" Sent {palette.paint(run, 'accent', stream, bold=True)} for {org}. "
-                "Metaphi AI will reach out if there is a commercial fit. You can close this terminal."
+                f"Stopped {local.name}; its containers and networks are removed. "
+                "`kennet codeval` goes on where it stopped."
             )
-            say(f"Exactly what was sent: {row['sent']}")
-            out.append({**row, "state": "done" if got.get("done") else "sent"})
-    if not out:
-        raise errors.MetaphiError("no repository to read: give full git clones or git URLs", code="no_repository")
-    if a.json:
-        print(json.dumps({"org": org, "repos": out}, indent=2))
-    return None
+        raise
+    except BaseException as e:
+        codeval_runs.keep_status(local.home, state="failed", error=str(e) or type(e).__name__)
+        codeval_service.remove(local.home, own=bool(a.background))
+        raise
+    if got is None:
+        state = "held"
+    else:
+        # a decline ends the run here and is said as any other end: the owner hears the outcome from Metaphi AI
+        if got.get("decision") != "decline" and not got.get("done") and not ended:
+            raise errors.APIError(
+                "the service answered with neither instructions nor done", code="unavailable", retryable=True
+            )
+        say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run}). " + RECEIVED)
+        state = "done" if got.get("done") or got.get("decision") == "decline" else "sent"
+    codeval_runs.keep_status(local.home, state=state, last=f"{state} at {_clock()}")
+    out.append({**row, "state": state})
+    (local.home / codeval_runs.JOB).unlink(missing_ok=True)
+    codeval_service.remove(local.home, own=bool(a.background))
+
+
+_AWAKE: list[int] = []
+
+
+def _codeval_measure(
+    a: argparse.Namespace,
+    local: Any,
+    got: dict[str, Any],
+    row: dict[str, Any],
+    say: Callable[[str], None],
+    afresh: Callable[[Any, str], dict[str, Any] | None],
+) -> tuple[dict[str, Any] | None, bool]:
+    """Measure batch by batch, here, until the server is done; answers its last word and whether the run ended on
+    this machine's environment."""
+    from metaphi import codeval, codeval_runs
+
+    run = row["run"]
+    bench, ended, restarted = None, False, False
+    try:
+        while isinstance(got.get("next"), dict):
+            if not _AWAKE and codeval_runs.awake(os.getpid()):
+                _AWAKE.append(os.getpid())
+            bench = bench or codeval.Bench(local, a.run_command, say)
+            nxt = got["next"]
+            codeval_runs.keep_status(local.home, batch=nxt["batch"], hours_left=nxt["hours_left"])
+            say(_batch_line(local.name, nxt))
+            results = codeval.measured(local, bench, nxt, say)
+            try:
+                got, _path = codeval.send_results(local, run, results)
+            except errors.MetaphiError as e:
+                if e.code not in IN_USE or restarted:
+                    raise
+                bench.close()
+                bench, restarted = None, True
+                if (got := afresh(local, "in_use")) is None:
+                    break
+                run = row["run"] = got["run"]
+                codeval_runs.keep_status(local.home, run=run)
+                continue
+            codeval_runs.keep_status(local.home, last=f"batch {nxt['batch']} sent at {_clock()}")
+            got.setdefault("run", run)
+            if got.get("done") and codeval.too_slow(results):
+                say(
+                    f"{local.name}: the latest commit's build and tests took longer than the "
+                    f"{float(nxt['run_minutes']):g}-minute limit, so Metaphi AI ended the run"
+                )
+            elif line := codeval.environment(local, results):
+                say(line)
+                ended = True
+                break
+    finally:
+        if bench is not None:
+            bench.close()
+    return got, ended
 
 
 def _live(a: argparse.Namespace) -> str:
@@ -1589,21 +1777,25 @@ exit status: 0 done, 1 failed, 2 usage, 3 sign-in or key needed, 4 try the same 
 """
 
 CODEVAL_EPILOG = """\
-  kennet codeval ./core                       measure ./core; the server says what to build and test
+  kennet codeval ./core                       measure ./core in the background; the server says what to build and test
   kennet codeval ./core -- 'make test'        the same, with the command that builds and tests it
+  kennet codeval ./core                       again while it runs: where it stands (--json: the same as JSON)
+  kennet codeval stop ./core                  stop it, and remove its containers and networks
+  kennet codeval ./core --wait                measure in this terminal until the run ends, for CI and scripts
   kennet codeval ./core --json                from an agent: no prompt; sign-in stops at once with exit 3
 
-Run the same command again and it goes on from the last finished unit. Every body sent is kept, exactly as sent,
-in the folder the last line names.
+After sign-in and the profile, the run goes on in the background: a launchd agent on macOS, a systemd user unit on
+Linux, else a detached process. It outlives the terminal, sleep and a reboot, and removes itself when the run ends.
+Its log and every body sent, exactly as sent, stay in the repository's state folder.
 
-exit status: 0 done, 1 failed, 3 sign-in needed (relay sign_in.verification_uri and user_code, then run
+exit status: 0 done or measuring, 1 failed, 3 sign-in needed (relay sign_in.verification_uri and user_code, then run
 next_step), 4 still waiting, 5 upgrade kennet, 6 an owner or admin must open CodeVal for the organization.
 After sign-in nothing else asks: what cannot be measured here is sent with its reason, and the run finishes.
 """
 CODEVAL_GONE = {
     "--yes": "nothing asks: the browser sign-in is the person's step",
     "--dry-run": "every body sent is kept, exactly as sent, in the folder the run names",
-    "--detach": "run it in the background the way your shell does; a rerun goes on where it stopped",
+    "--detach": "it runs in the background already; --wait keeps it in this terminal",
     "--deep": "no model sets up the build: give the command after --",
     "--build": "give the command that builds and tests after --: kennet codeval <paths> -- '<command>'",
     "--test": "give the command that builds and tests after --: kennet codeval <paths> -- '<command>'",
@@ -1656,6 +1848,8 @@ class _Parser(argparse.ArgumentParser):
                     f"`kennet codeval {said[1]}` is gone: run `kennet codeval <paths>` again; it goes on from "
                     "where it stopped and says where it stands"
                 )
+            if said[1:2] == ["stop"] and not os.path.exists("stop"):
+                said = ["codeval", "--stop", *said[2:]]
             if "--" in said:
                 at = said.index("--")
                 said, rest = said[:at], said[at + 1 :]
@@ -1958,7 +2152,8 @@ def parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser(
         "codeval",
-        usage="kennet codeval [<path-or-url> ...] [--json] [--no-browser] [-- <build-and-test command>]",
+        usage="kennet codeval [<path-or-url> ...] [--wait] [--json] [--no-browser] [-- <build-and-test command>]\n"
+        "       kennet codeval stop [<path-or-url> ...]",
         help="measure git repositories here and send Metaphi AI "
         "typed measurements: no source code, logs, file paths, author names or commit text",
         epilog=CODEVAL_EPILOG,
@@ -1971,6 +2166,13 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="measure the latest commit afresh, replacing the measurement another machine or clone holds",
     )
+    s.add_argument(
+        "--wait",
+        action="store_true",
+        help="measure in this terminal until the run ends, for CI and scripts (default: in the background)",
+    )
+    s.add_argument("--stop", action="store_true", help=argparse.SUPPRESS)
+    s.add_argument("--background", metavar="<state>", help=argparse.SUPPRESS)  # the job itself: its clone's state
     _json_flag(s)
     s.set_defaults(fn=cmd_codeval)
 
@@ -2096,11 +2298,11 @@ def _run(p: argparse.ArgumentParser, a: argparse.Namespace) -> int:
         elif error.retry_after_s is not None:
             print(f"Try again in {error.retry_after_s:.0f}s.", file=sys.stderr)
         return status(error)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as e:
         if getattr(a, "json", False):
             stopped = errors.MetaphiError("interrupted", code="interrupted")
             print(json.dumps({"error": stopped.to_dict()}, indent=2))
-        return 130
+        return 128 + getattr(e, "signum", signal.SIGINT)
     except httpx.TransportError as e:
         return _said(a, network(e), "Next: check your connection, then run the same command again.")
     except Exception as e:  # noqa: BLE001
