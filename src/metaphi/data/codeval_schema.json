@@ -2910,6 +2910,22 @@
      "default": null,
      "title": "Reported"
     },
+    "selection": {
+     "anyOf": [
+      {
+       "enum": [
+        "selected",
+        "full"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Selection"
+    },
     "step": {
      "enum": [
       "setup",

@@ -1757,3 +1757,23 @@ def test_a_tip_that_ran_past_the_minutes_ends_the_run_plainly(tested, tmp_path, 
         "so Metaphi AI ended the run" in err
     )
     assert "more time" not in err
+
+
+def test_a_commits_test_files_are_selected_where_the_framework_can_take_them(tmp_path):
+    from metaphi.codebase_selection import narrowed as selected
+
+    (tmp_path / "tests").mkdir()
+    one = ["tests/test_a.py", "tests/helpers.py"]
+    assert (
+        selected("bash -ec 'python -m pytest -q tests'", one, tmp_path)
+        == "bash -ec 'python -m pytest tests/test_a.py -q'"
+    )
+    assert selected("go test -json -count=1 ./...", ["a/b_test.go", "c_test.go"], tmp_path) == (
+        "go test ./. ./a -json -count=1"
+    )
+    assert selected("mvn -B -fae test; s=$?", ["src/test/java/x/FooTest.java"], tmp_path) == (
+        "mvn -B -fae test -Dtest=FooTest -Dsurefire.failIfNoSpecifiedTests=false ; s=$?"
+    )
+    assert selected("pytest -q", ["tests/test_a.py", "a/b_test.go"], tmp_path) is None, "a framework takes them all"
+    assert selected("make check", ["test/test_x.c"], tmp_path) is None
+    assert selected("cd sub && pytest", ["sub/tests/test_a.py"], tmp_path) is None

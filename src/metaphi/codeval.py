@@ -1522,8 +1522,9 @@ def step(raw: dict[str, Any], key: bytes, tested: bool = True) -> dict[str, Any]
     for k in ("reported", "passed"):
         if raw.get(k) is not None:
             out[k] = min(raw[k], TESTS_MOST)
-    if raw.get("report") is not None:
-        out["report"] = raw["report"]
+    for k in ("report", "selection"):
+        if raw.get(k) is not None:
+            out[k] = raw[k]
     if raw.get("cases"):
         out["outcomes"] = dict(
             itertools.islice(((keyed(key, "test\0" + c), o) for c, o in sorted(raw["cases"].items())), TESTS_MOST)
