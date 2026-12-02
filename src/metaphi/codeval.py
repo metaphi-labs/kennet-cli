@@ -1168,8 +1168,6 @@ def _name_of(given: str, n: int, used: set[str]) -> str:
 DOCS = "https://docs.metaphi.ai/kennet/data-licensing/codeval#data-collected"
 
 
-
-
 class Local:
     """One repository as this machine holds it: what the measurements need and what is never sent (its paths, its
     commit ids, its key). `kept` is bound to the profile filed for the run: its tip, commit order and ids."""
