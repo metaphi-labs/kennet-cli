@@ -1,4 +1,4 @@
-"""`kennet codeval`: measure a repository here and send Metaphi AI typed measurements (see `SENDS`).
+"""`kennet codeval`: measure a repository here and send Metaphi AI typed measurements (see `DOCS`).
 
 The client holds no judgement of its own. It reads the repository's git metadata into the closed profile
 (`codeval_schema`), sends it, and does what the server's answer says: build and test the commits it names, swap the
@@ -1168,11 +1168,6 @@ def _name_of(given: str, n: int, used: set[str]) -> str:
 DOCS = "https://docs.metaphi.ai/kennet/data-licensing/codeval#data-collected"
 
 
-SENDS = (
-    "typed measurements: no source code, logs, file paths, author names or commit text. Public dependency names and "
-    "standard build-file names are included."
-)
-"""What leaves the machine, said the same way everywhere the CLI says it."""
 
 
 class Local:
