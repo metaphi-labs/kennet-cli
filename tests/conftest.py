@@ -14,6 +14,13 @@ def _with_display(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_engine(monkeypatch):
+    from metaphi import codebase_setup
+
+    monkeypatch.setattr(codebase_setup, "engine", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_browser(monkeypatch):
     import webbrowser
 
@@ -147,5 +154,5 @@ def engine(tmp_path, monkeypatch):
     path.write_text(f"#!{sys.executable}\nSTATE = {str(state)!r}\n" + FAKE_ENGINE)
     path.chmod(0o755)
     monkeypatch.setattr(codebase_setup, "engine", lambda: str(path))
-    codebase_setup.limits.cache_clear()
+    codebase_setup._info.cache_clear()
     return path

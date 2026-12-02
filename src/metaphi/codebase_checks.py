@@ -297,24 +297,18 @@ def _tested(
     limit_s: float | None = None,
 ) -> dict[str, Any]:
     found = found or extract.Found()
-    cases = {**found.cases, **(cases or {})} or None
-    said = set((cases or {}).values())
+    cases = {**found.cases, **(cases or {})}
+    said = set(cases.values())
     found.classes += [c for o, c in (("error", "test_error"), ("failed", "test_assertion")) if o in said]
-    ran = [v for v in (cases or {}).values() if v != "skipped"]
-    if ran:
-        report, counts = "junit", (len(ran), ran.count("passed"))
-    elif found.counts:
-        report, counts = "summary", found.counts
-    else:
-        counts = reading.counted(log)
-        report = "summary" if counts else None
+    got = reading.outcome(code, log, cases, found.counts)
+    counts = (got.total, got.passed) if got and got.total is not None and got.passed is not None else None
     why = extract.classify("test", code, log, found, counts, took, limit_s)
     return _classed(
         {
             **_ran(code, took, log),
-            "report": report,
-            "reported": counts[0] if counts else None,
-            "passed": counts[1] if counts else None,
+            "report": got.report if got else None,
+            "reported": got.total if got else None,
+            "passed": got.passed if got else None,
             "cases": outcomes(cases),
         },
         why,
@@ -374,7 +368,7 @@ def _ran_side(
 ) -> dict[str, Any]:
     junit = shell.junit
     peaks = peaks if peaks is not None and not shell.name else None  # in a container, its cgroup counts instead
-    if not recipe:
+    if not recipe or not (recipe.setup or recipe.build):
         build = None
     elif recipe.image:
         build = (
@@ -383,7 +377,7 @@ def _ran_side(
         )
     else:
         build = f"({recipe.setup or 'true'}) && ({extract.structured(recipe.build or 'true')})"
-    test = extract.structured(recipe.test) if recipe else plan.test
+    test = plan.test if plan.test is not None else extract.structured(recipe.test)
     tests = env.get("KENNET_TESTS", "")
     side: dict[str, Any] = {"tests": []}
     seconds = plan.run_minutes * 60

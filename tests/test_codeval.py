@@ -182,25 +182,42 @@ def _junit_of(passed: int, failed: int) -> str:
 
 
 @pytest.mark.parametrize(
-    ("test", "uncounted", "taken", "why", "report"),
+    ("test", "taken", "why", "report"),
     [
-        ("exit 1", "", False, "tests_failed", None),
-        ("true", "", False, "no_test_count", None),
-        ("true", "a shell harness that prints no count", True, None, None),
-        ("exit 1", "a shell harness that prints no count", False, "tests_failed", None),
-        (_junit_of(0, 1) + "; exit 1", "", False, "pass_fraction", None),
-        (_junit_of(1, 1) + "; exit 1", "", True, None, "junit"),
-        ("printf '==== 3 passed, 1 failed in 0.20s ====\\n'; exit 1", "", True, None, "summary"),
+        ("exit 1", False, "tests_failed", None),
+        ("true", True, None, "suite"),
+        (_junit_of(0, 1) + "; exit 1", False, "pass_fraction", None),
+        (_junit_of(1, 1) + "; exit 1", True, None, "junit"),
+        ("printf '==== 3 passed, 1 failed in 0.20s ====\\n'; exit 1", True, None, "summary"),
     ],
 )
-def test_recipe_tests(test, uncounted, taken, why, report):
+def test_recipe_tests(test, taken, why, report):
     from metaphi import codebase_setup
 
     d = _dirs()
     said, kept, got_why, got_report = codebase_setup._tried(
-        codebase_setup.Recipe("", "true", test, None, uncounted), None, d, "", d[0].parent, 1, 1, *_runners()
+        codebase_setup.Recipe("", "true", test), None, d, "", d[0].parent, 1, 1, *_runners()
     )
     assert (kept == "") is taken and got_why == why and got_report == report, said
+
+
+def test_setup_prefers_a_recipe_that_counts_its_tests_to_one_known_only_by_its_exit(monkeypatch, tmp_path):
+    from metaphi import codebase_recipes, live
+    from metaphi.codebase_setup import Recipe
+    from metaphi.steps import Steps
+
+    suite, counted = Recipe("true", "true", "true"), Recipe("true", "true", "printf '==== 3 passed in 0.2s ====\\n'")
+    monkeypatch.setattr(codebase_recipes, "candidates", lambda paths, read: [suite, counted])
+    said: list[str] = []
+    progress = live.Progress("calc", said.append, None)
+    found, how = codebase_recipes.find(
+        lambda d: d.mkdir(parents=True), lambda p: None, {"tests/test_a.py"}, "", None, tmp_path, 1, None,
+        Steps(watch=progress),
+    )  # fmt: skip
+    progress.close()
+    assert found.test == counted.test and how["report"] == "summary"
+    assert [t["test"]["report"] for t in how["tries"]] == ["suite", "summary"]
+    assert said[:2] == ["calc: setup try 1 of 2: building on this machine", "calc: setup try 1 of 2: testing"]
 
 
 def _dirs():
@@ -382,25 +399,17 @@ def test_find_keeps_going_past_a_thin_suite(tmp_path, monkeypatch):
     thin, full = cr.Recipe("true", "true", "thin", None), cr.Recipe("true", "true", "full", None)
     monkeypatch.setattr(cr, "candidates", lambda paths, read: [thin, full])
     counts = {"thin": 1, "full": 40}
-    monkeypatch.setattr(
-        cr,
-        "_tried",
-        lambda r, *a: (
-            f"ran\ntaken. {counts[r.test]} tests counted (junit), {counts[r.test]} passed",
-            "img",
-            None,
-            "junit",
-        ),
-    )
+
+    def tried(r, *a):
+        a[9].append({"test": {"reported": counts[r.test]}})
+        return "", "img", None, "junit"
+
+    monkeypatch.setattr(cr, "_tried", tried)
     paths = {f"tests/test_{i}.py" for i in range(8)}
-    got, how = cr.find(
-        lambda d: d.mkdir(parents=True), lambda p: None, paths, "", "docker", tmp_path, lambda s: None, 1.0
-    )
+    got, how = cr.find(lambda d: d.mkdir(parents=True), lambda p: None, paths, "", "docker", tmp_path, 1.0)
     assert got.test == "full" and how["steps"] == 2
     counts["thin"] = 9
-    got, how = cr.find(
-        lambda d: d.mkdir(parents=True), lambda p: None, paths, "", "docker", tmp_path, lambda s: None, 1.0
-    )
+    got, how = cr.find(lambda d: d.mkdir(parents=True), lambda p: None, paths, "", "docker", tmp_path, 1.0)
     assert got.test == "thin" and how["steps"] == 1
 
 
@@ -952,6 +961,24 @@ def test_a_signed_in_run_with_no_terminal_goes_end_to_end(tested, tmp_path, caps
     assert (local.home / "sent" / "profile-1.json").read_bytes() == gzip.decompress(posted.calls[0].request.content)
     env = (tmp_path / "env.txt").read_text()
     assert "AWS_SECRET_ACCESS_KEY" not in env and fake not in env and "METAPHI_API_KEY" not in env
+
+
+@respx.mock
+def test_a_given_command_runs_in_a_container_where_an_engine_runs(engine, tested, tmp_path):
+    _signed_in()
+    _, local = _profile(tested)
+    asked = _next(local.kept["paths"], mutants=[])
+    respx.post(f"{API}/codeval").respond(json={"run": "cv_1", "object": "codeval", "next": asked})
+    results = respx.post(f"{API}/codeval/cv_1/results").respond(json={"done": True})
+    command = _command(tmp_path)
+    assert cli.main(["codeval", str(tested), "--json", "--", command]) == 0
+    calls = [json.loads(line) for line in (engine.parent / "calls.jsonl").read_text().splitlines()]
+    started = [c for c in calls if c[:2] == ["run", "-d"]]
+    assert started and all(c[c.index("--entrypoint") + 2] == "buildpack-deps:noble" for c in started)
+    ran = [c for c in calls if c[:3] == ["exec", "-w", "/work"]]
+    assert ran and all(c[-1] == command for c in ran), "the command as given, and nothing else, in the container"
+    (sent,) = _bodies(results)
+    assert sent["commands"]["by"] == "seller" and sent["tip"]["tests"][0]["passed"] == 2
 
 
 def _measured_side(log: str) -> dict:
