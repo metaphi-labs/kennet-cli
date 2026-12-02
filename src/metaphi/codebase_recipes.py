@@ -611,6 +611,7 @@ def find(
                     steps,
                     {"turn": tried, "of": of, "where": where},
                 )
+            tries[-1]["outcome"] = why_ or "taken"
             if kept is False:
                 why = why if found else why_
             else:
