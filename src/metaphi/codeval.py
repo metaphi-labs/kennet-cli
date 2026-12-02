@@ -1789,10 +1789,18 @@ class Bench:
             say("No Docker or Podman: running on this machine")
         self.done.callback(codebase_setup.forget, box, self.images)
         if box:
+            # Whatever a run of this clone left behind when it was killed outright goes first; what this run makes
+            # carries the clone's label, so `kennet codeval stop` finds it.
+            codebase_setup.sweep(box, local.home.name)
+            codebase_setup.LABELS[:] = ["--label", f"{codebase_setup.LABEL}={local.home.name}"]
+            self.done.callback(codebase_setup.LABELS.clear)
             net = f"kennet-{secrets.token_hex(6)}"
             if (
                 subprocess.run(
-                    [box, "network", "create", net], capture_output=True, timeout=120, check=False
+                    [box, "network", "create", *codebase_setup.LABELS, net],
+                    capture_output=True,
+                    timeout=120,
+                    check=False,
                 ).returncode
                 == 0
             ):

@@ -156,3 +156,16 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr(codebase_setup, "engine", lambda: str(path))
     codebase_setup._info.cache_clear()
     return path
+
+
+@pytest.fixture(autouse=True)
+def _no_service(monkeypatch):
+    """No test installs a launchd agent or systemd unit, or leaves a process behind: a background start runs nothing."""
+    from metaphi import codeval_service
+
+    started: list[list[str]] = []
+    monkeypatch.setattr(codeval_service, "_launchd", lambda home, argv: False)
+    monkeypatch.setattr(codeval_service, "_systemd", lambda home, argv, label: False)
+    monkeypatch.setattr(codeval_service, "_process", lambda home, argv: started.append(argv))
+    monkeypatch.setattr(codeval_service, "remove", lambda home, own=False: None)
+    return started

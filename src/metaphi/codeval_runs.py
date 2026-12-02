@@ -12,6 +12,10 @@ absolute path, or its URL, hashed), so two clones never share a run:
     logs/          every build and test log, whole; only each log's sha256 is sent
     replaced/      the finished units of a measure a restart replaced, set aside and never read again
     sent/          every body sent, exactly as sent (before gzip): profile-N.json, results-N.json, never overwritten
+    run.lock       held (flock) by the one process measuring this clone; held means a run is in flight
+    job.json       that process: how it runs (launchd, systemd, process or here), its pid, its log
+    status.json    where the run stands: its state, the batch, the hours left, the last outcome
+    stopping       left by `kennet codeval stop`: the job ends for good, rather than going on at the next login
 """
 
 from __future__ import annotations
@@ -24,8 +28,14 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
+
+try:
+    import fcntl
+except ImportError:  # Windows: no lock, so no in-flight check
+    fcntl = None  # type: ignore[assignment]
 
 JOURNAL = "checks.jsonl"
 STATE_ENV = "KENNET_STATE_HOME"
@@ -33,6 +43,10 @@ KEY = "key"
 RUN = "run.json"
 PROFILE = "profile.json"
 PENDING = "profile.pending.json"
+LOCK = "run.lock"
+JOB = "job.json"
+STATUS = "status.json"
+STOPPING = "stopping"
 
 
 def state_home() -> Path:
@@ -163,6 +177,60 @@ def sent(at: Path, kind: str, body: bytes) -> Path:
         return path
 
 
+def hold(at: Path) -> IO[str] | None:
+    """Take this clone's run lock: the open file while this process holds it (closing it lets go), None when another
+    process holds it. The kernel lets go when the holder dies, however it dies."""
+    at.mkdir(parents=True, exist_ok=True, mode=0o700)
+    f = open(at / LOCK, "a+")  # noqa: SIM115
+    if fcntl is not None:
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return None
+    return f
+
+
+def in_flight(at: Path) -> bool:
+    if not (at / LOCK).exists():
+        return False
+    held = hold(at)
+    if held is None:
+        return True
+    held.close()
+    return False
+
+
+def _json(path: Path) -> dict[str, Any]:
+    try:
+        got = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def job(at: Path) -> dict[str, Any]:
+    return _json(at / JOB)
+
+
+def keep_job(at: Path, **fields: Any) -> None:
+    _kept(at / JOB, json.dumps({**job(at), **fields}, indent=1).encode())
+
+
+def status(at: Path) -> dict[str, Any]:
+    return _json(at / STATUS)
+
+
+def keep_status(at: Path, **fields: Any) -> None:
+    """Say where the run stands, for `kennet codeval` to read back; `at` is stamped with the time."""
+    _kept(at / STATUS, json.dumps({**status(at), **fields, "at": time.time()}, indent=1).encode())
+
+
+def running() -> list[Path]:
+    """Every clone with a run in flight on this machine."""
+    return [p.parent for p in sorted((state_home() / "codeval").glob(f"*/clones/*/{JOB}")) if in_flight(p.parent)]
+
+
 class Run:
     """The finished units of one run. Worker threads call `get` and `put`."""
 
@@ -232,15 +300,22 @@ __all__ = [
     "Run",
     "awake",
     "fingerprint",
+    "hold",
     "home",
+    "in_flight",
+    "job",
+    "keep_job",
     "keep_profile",
     "keep_run",
+    "keep_status",
     "kept_profile",
     "replaced",
     "repo_key",
     "run_state",
+    "running",
     "sent",
     "settle",
     "stage_profile",
     "state_home",
+    "status",
 ]

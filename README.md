@@ -479,9 +479,19 @@ pending. A denied or expired code exits 3: `Nothing was sent. Run the same comma
 
 ### Runs that take hours
 
-Each finished commit and edit is kept in `checks.jsonl` as it finishes. If a run stops (the machine slept, the
-process was killed), run the same command again: it asks Metaphi AI where the run stands, reads back what finished,
-and runs nothing twice. The machine is kept awake while it runs (`caffeinate` on macOS, `systemd-inhibit` on Linux).
+After sign-in and the profile, `kennet codeval` returns and the run goes on in the background, as a per-user job of
+the platform's service manager: a launchd agent in `~/Library/LaunchAgents` on macOS, a systemd user unit on Linux
+(lingering is turned on for the user so it outlives the login), else a detached process. The job is the same command
+with `--wait`; it outlives the terminal, sleep and a reboot (launchd starts it again at login, systemd at boot), and
+removes itself when the run ends. Its log is `logs/background.log` in the clone's state folder. Run `kennet codeval`
+again while it runs and it prints where it stands (`--json`: the same as JSON) and starts nothing. `kennet codeval
+stop` stops it: what is running ends, and its containers and networks are removed. `--wait` keeps the whole run in
+the foreground, for CI and scripts; Ctrl-C or SIGTERM stops it the same way.
+
+Each finished commit and edit is kept in `checks.jsonl` as it finishes. If a run stops (stopped, killed, or a
+detached process after a reboot), run the same command again: it asks Metaphi AI where the run stands, reads back what
+finished, and runs nothing twice. The machine is kept awake while it runs (`caffeinate` on macOS, `systemd-inhibit` on
+Linux).
 The latest commit is built first, alone; the rest run side by side, sharing dependency caches, with the same image
 and environment for the before and after of each commit. A run that looks unstable is run again alone, and both
 attempts are kept.
