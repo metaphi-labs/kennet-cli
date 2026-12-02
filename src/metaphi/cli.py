@@ -630,7 +630,7 @@ def _codeval_stop(a: argparse.Namespace) -> int | None:
 
 
 def cmd_codeval(a: argparse.Namespace) -> int | None:
-    from metaphi import codeval, codeval_runs
+    from metaphi import codeval, codeval_runs, codeval_view
 
     if a.stop:
         return _codeval_stop(a)
@@ -641,6 +641,9 @@ def cmd_codeval(a: argparse.Namespace) -> int | None:
         flying = {codeval_runs.job(h).get("given"): h for h in codeval_runs.running()}
         keys = [_given_key(g) for g in paths]
         if keys and all(k in flying for k in keys):  # in flight already: where each stands, and nothing more
+            if _live_view(a, stream):
+                codeval_view.watch([flying[k] for k in keys], stream)
+                return None
             rows = []
             for k in keys:
                 row, lines = _in_flight(flying[k])
@@ -657,6 +660,7 @@ def cmd_codeval(a: argparse.Namespace) -> int | None:
     say(_signed_line(stream))
     org = config.load().get("org") or "your organization"
     out: list[dict[str, Any]] = []
+    watching: list[Path] = []
     _outlive_terminal()
     with _stoppable(), tempfile.TemporaryDirectory(prefix="kennet-clone-") as scratch:
         for local in codeval.opened(paths, Path(scratch), say):
@@ -670,14 +674,20 @@ def cmd_codeval(a: argparse.Namespace) -> int | None:
                     say(line)
                 continue
             try:
-                _codeval_one(a, local, held, say, stream, org, out)
+                _codeval_one(a, local, held, say, stream, org, out, watching)
             finally:
                 held.close()
     if not out and not a.background:
         raise errors.MetaphiError("no repository to read: give full git clones or git URLs", code="no_repository")
     if a.json:
         print(json.dumps({"org": org, "repos": out}, indent=2))
+    elif watching:
+        codeval_view.watch(watching, stream)
     return None
+
+
+def _live_view(a: argparse.Namespace, stream: IO[str]) -> bool:
+    return not a.json and stream.isatty() and os.environ.get("TERM") != "dumb"
 
 
 def _codeval_one(
@@ -688,6 +698,7 @@ def _codeval_one(
     stream: IO[str],
     org: str,
     out: list[dict[str, Any]],
+    watching: list[Path],
 ) -> None:
     """One repository, under its clone's run lock: file or go on with its run; then measure it here (--wait, and the
     background job itself), or start the job that measures it in the background and return."""
@@ -763,7 +774,10 @@ def _codeval_one(
             held.close()  # the job takes the lock itself
             codeval_service.start(local.home, given, local.name, a.run_command, say)
             say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run}). " + RECEIVED)
-            say("Measuring goes on in the background for a few hours; `kennet codeval` shows progress.")
+            if _live_view(a, stream):
+                watching.append(local.home)
+            else:
+                say("Measuring goes on in the background for a few hours; `kennet codeval` shows progress.")
             out.append({**row, "state": "measuring", "log": str(codeval_service.log(local.home))})
             return
         got, ended = _codeval_measure(a, local, got, row, say, afresh)
@@ -821,7 +835,20 @@ def _codeval_measure(
                 _AWAKE.append(os.getpid())
             bench = bench or codeval.Bench(local, a.run_command, say)
             nxt = got["next"]
-            codeval_runs.keep_status(local.home, batch=nxt["batch"], hours_left=nxt["hours_left"])
+            budget = max(float(codeval_runs.status(local.home).get("budget_h") or 0), float(nxt["hours_left"]))
+            codeval_runs.keep_status(
+                local.home,
+                name=local.name,
+                batch=nxt["batch"],
+                hours_left=nxt["hours_left"],
+                budget_h=budget,
+                batch_at=time.time(),
+                asked={
+                    "tip": bool(nxt["tip"]),
+                    "commits": list(nxt["commits"]),
+                    "edits": [[m["file"], m["op"], m["nth"]] for m in nxt["mutants"]],
+                },
+            )
             say(_batch_line(local.name, nxt))
             results = codeval.measured(local, bench, nxt, say)
             try:
