@@ -1842,3 +1842,21 @@ def test_sigterm_ends_the_unit_running_and_starts_no_other(tested, tmp_path, cap
     assert not (local.home / codeval_runs.JOURNAL).exists(), "a unit cut short is never kept as finished"
     assert codeval_runs.status(local.home)["state"] == "stopped" and not codeval_runs.in_flight(local.home)
     assert "Stopped falcon_calc; its containers and networks are removed." in capsys.readouterr().out
+
+
+def test_a_go_module_is_named_by_its_path_when_go_mod_requires_it_directly():
+    mod = (
+        b"module example.test/svc\n\ngo 1.23\n\nrequire github.com/Google/UUID v1.6.0\n\n"
+        b"require (\n\tk8s.io/api v0.31.0\n\tgithub.com/acme/internal-lib v0.2.1\n"
+        b"\tgolang.org/x/sys v0.25.0 // indirect\n)\n\nreplace github.com/acme/internal-lib => ../lib\n"
+    )
+    tree = {"go.mod": ("100644", "a", len(mod)), "vendor/x/go.mod": ("100644", "b", 9)}
+    files = {"go.mod": mod, "vendor/x/go.mod": b"require a.test/b v1.0.0\n"}
+    assert codeval._dependencies(tree, files.get) == (
+        [
+            {"eco": "go", "name": "github.com/acme/internal-lib"},
+            {"eco": "go", "name": "github.com/google/uuid"},
+            {"eco": "go", "name": "k8s.io/api"},
+        ],
+        0,
+    )

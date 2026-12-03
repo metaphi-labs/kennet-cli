@@ -948,6 +948,24 @@ LOCKFILES = (
 """Lockfiles whose entries say where each dependency resolved from. A name is sent only for one resolved from the
 ecosystem's public registry; any other (a private registry, a path, a git URL) is counted, never named."""
 
+GO_MOD = re.compile(r"(^|/)go\.mod\Z")
+GO_REQUIRE = re.compile(
+    r"^[ \t]*(?:require[ \t]+)?([A-Za-z0-9][\w.~/-]*)[ \t]+v\d[^\s]*[ \t]*(//[ \t]*indirect)?", re.MULTILINE
+)
+GO_BLOCK = re.compile(r"^require[ \t]*\((.*?)^\)", re.MULTILINE | re.DOTALL)
+GO_NAME = re.compile(r"[a-z0-9][a-z0-9._~/-]{0,199}\Z")
+
+
+def _go_modules(body: bytes) -> Iterator[str]:
+    """The modules a `go.mod` requires directly, by path. Go keeps no record of where a module resolved from, so each
+    is named as the file states it; one required only indirectly is another module's dependency, not this one's."""
+    text = body.decode("utf-8", "replace")
+    lines = "\n".join(m[1] for m in GO_BLOCK.finditer(text))
+    lines += "\n" + "\n".join(x for x in text.splitlines() if x.lstrip().startswith("require ") and "(" not in x)
+    for m in GO_REQUIRE.finditer(lines):
+        if not m[2]:
+            yield m[1].lower()
+
 
 def _dependencies(tree: dict[str, tuple[str, str, int]], read: Callable[[str], bytes | None]) -> tuple[list, int]:
     named: set[tuple[str, str]] = set()
@@ -964,6 +982,8 @@ def _dependencies(tree: dict[str, tuple[str, str, int]], read: Callable[[str], b
                         named.add((eco, low))
                     else:
                         private.add((eco, low))
+        if GO_MOD.search(path) and (body := read(path)) is not None:
+            named.update(("go", name) for name in _go_modules(body) if GO_NAME.fullmatch(name))
     private -= named
     return [{"eco": e, "name": n} for e, n in sorted(named)][:20_000], len(private)
 
