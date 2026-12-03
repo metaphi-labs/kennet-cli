@@ -36,6 +36,7 @@ from metaphi import (
     codebase_checks,
     codebase_env,
     codeval_runs,
+    codeval_stores,
     config,
     errors,
     live,
@@ -1022,10 +1023,12 @@ def compute(repo: Path, key: bytes, keep: dict | None = None, at: str = "HEAD") 
             wanted[sha].append(path)
     licenses: set[str] = set()
     lfs = False
-    for sha, body in _blobs(repo, list(wanted)):
+    graph = codeval_stores.Graph()
+    for sha, body in _blobs(repo, sorted(wanted, key=lambda sha: not graph.first(wanted[sha]))):
         tokens = None if b"\0" in body[:8000] else _tokens(body)
         for path in wanted[sha]:
             rows[path].update(_content(body, rows[path]["ext"], rows[path]["kind"], resolves))
+            rows[path].update(graph.read(path, body, rows[path]))
             if tokens is not None:
                 rows[path]["tokens"] = tokens
             low = os.path.basename(path).lower()
@@ -1082,6 +1085,7 @@ def compute(repo: Path, key: bytes, keep: dict | None = None, at: str = "HEAD") 
         "dirs": [{"dir": d, "parent": up} for d, up in tree_dirs.items()],
         "commits": commits,
         "files": sorted(rows.values(), key=lambda r: r["file"]),
+        "stores": graph.stores({path: row["file"] for path, row in rows.items()}, deps),
     }
 
 
