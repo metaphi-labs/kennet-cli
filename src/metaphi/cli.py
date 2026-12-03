@@ -25,8 +25,8 @@ import httpx
 from metaphi import __version__, accounts, agents, config, errors, palette, skill, update
 
 FAILED, AUTH, LATER, UPGRADE, NEEDS_PERSON = 1, 3, 4, 5, 6
-# kennet codeval: an owner or admin must open CodeVal for the organization
-PERSON_MUST_ACT = frozenset(["codeval_not_open"])
+# kennet codeval: an owner or admin must open CodeVal for the organization; the owner says yes to Harwell
+PERSON_MUST_ACT = frozenset(["codeval_not_open", "harwell_consent"])
 
 
 def status(error: errors.MetaphiError) -> int:
@@ -391,9 +391,9 @@ def cmd_twin(a: argparse.Namespace) -> None:
 CODEVAL_WAIT = "kennet login --wait 300 --json"
 
 
-def _codeval_line(a: argparse.Namespace) -> str:
+def _codeval_line(a: argparse.Namespace, *more: str) -> str:
     """The command that goes on from where this one stopped: the same paths and command, with --json."""
-    words = ["kennet", "codeval", *(a.paths or ["."]), "--json"]
+    words = ["kennet", "codeval", *(a.paths or ["."]), "--json", *more]
     return shlex.join(words) + (f" -- {shlex.quote(a.run_command)}" if a.run_command else "")
 
 
@@ -696,6 +696,17 @@ def _live_view(a: argparse.Namespace, stream: IO[str]) -> bool:
     return not a.json and stream.isatty() and os.environ.get("TERM") != "dumb"
 
 
+def _mainframe(a: argparse.Namespace, local: Any) -> str | None:
+    """A COBOL codebase runs on Harwell, on the owner's yes: `not_approved` on a no, or None to go on."""
+    from metaphi import codeval
+
+    if a.harwell or not codeval.mainframe(local.path):
+        return None
+    if a.json or not _interactive():
+        raise errors.MetaphiError(codeval.HARWELL_ASK, code="harwell_consent", next_step=_codeval_line(a, "--harwell"))
+    return None if input(codeval.HARWELL_ASK + " ").strip().lower() in ("y", "yes") else "not_approved"
+
+
 def _codeval_one(
     a: argparse.Namespace,
     local: Any,
@@ -768,6 +779,9 @@ def _codeval_one(
                     else:
                         got = _codeval_state(kept["run"], state)
         if got is None:
+            if (held_back := _mainframe(a, local)) is not None:
+                out.append({"name": local.name, "state": held_back})
+                return
             say(f"Reading {local.name}…")
             got = filed(local)
         if got is None:
@@ -2207,6 +2221,11 @@ def parser() -> argparse.ArgumentParser:
         "--test",
         action="store_true",
         help="a trial run on the test key: any repository, public ones included, measured in full and not reviewed",
+    )
+    s.add_argument(
+        "--harwell",
+        action="store_true",
+        help="for a COBOL codebase: run it on Harwell, Metaphi AI's mainframe toolchain, without asking",
     )
     s.add_argument("--stop", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--background", metavar="<state>", help=argparse.SUPPRESS)  # the job itself: its clone's state

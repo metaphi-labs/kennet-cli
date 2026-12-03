@@ -1167,6 +1167,15 @@ def _name_of(given: str, n: int, used: set[str]) -> str:
 
 DOCS = "https://docs.metaphi.ai/kennet/data-licensing/codeval#data-collected"
 
+COBOL_SOURCE = (".cbl", ".cob", ".cobol")
+HARWELL_ASK = "COBOL codebases need to run on Harwell, our mainframe toolchain. Do you want to continue? Y/N?"
+
+
+def mainframe(repo: Path, at: str = "HEAD") -> bool:
+    """Whether the commit `at` holds COBOL source: a codebase that runs on Harwell, which answers what it lacks."""
+    names = _out(repo, "ls-tree", "-r", "--name-only", "-z", at).split(b"\0")
+    return any(n.decode("utf-8", "surrogateescape").lower().endswith(COBOL_SOURCE) for n in names if n)
+
 
 class Local:
     """One repository as this machine holds it: what the measurements need and what is never sent (its paths, its

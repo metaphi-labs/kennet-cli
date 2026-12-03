@@ -1885,3 +1885,45 @@ def test_sigterm_ends_the_unit_running_and_starts_no_other(tested, tmp_path, cap
     assert not (local.home / codeval_runs.JOURNAL).exists(), "a unit cut short is never kept as finished"
     assert codeval_runs.status(local.home)["state"] == "stopped" and not codeval_runs.in_flight(local.home)
     assert "Stopped falcon_calc; its containers and networks are removed." in capsys.readouterr().out
+
+
+def _mainframe_repo(tmp_path, **files: str):
+    r = tmp_path / "ledger_cbl"
+    r.mkdir()
+    git(r, "init", "-q", "-b", "main")
+    for name, body in {
+        "src/LEDGER.cbl": "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. LEDGER.\n",
+        **files,
+    }.items():
+        (r / name).parent.mkdir(parents=True, exist_ok=True)
+        (r / name).write_text(body)
+    git(r, "add", ".")
+    git(r, "commit", "-qm", "ledger")
+    return r
+
+
+def test_a_cobol_codebase_is_one_with_cobol_source(tmp_path):
+    r = _mainframe_repo(tmp_path)
+    assert codeval.mainframe(r)
+    git(r, "rm", "-rq", "src")
+    (r / "calc.py").write_text("x = 1\n")
+    git(r, "add", ".")
+    git(r, "commit", "-qm", "no cobol")
+    assert not codeval.mainframe(r)
+
+
+@respx.mock
+def test_a_cobol_codebase_asks_before_harwell_and_a_no_sends_nothing(tmp_path, capsys, monkeypatch):
+    r = _mainframe_repo(tmp_path, **{"jcl/RUNLEDG.jcl": "//RUNLEDG  JOB (ACCT),'LEDGER'\n"})
+    _signed_in()
+    posted = respx.post(f"{API}/codeval").respond(json={"run": "cv_1", "object": "codeval", "decision": "decline"})
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda q: asked.append(q) or "n")
+    assert cli.main(["codeval", "--wait", str(r), "--", "true"]) == 0
+    assert asked == [codeval.HARWELL_ASK + " "] and not posted.called
+    capsys.readouterr()
+    assert cli.main(["codeval", "--wait", str(r), "--json", "--", "true"]) == 6
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert (error["code"], error["message"]) == ("harwell_consent", codeval.HARWELL_ASK)
+    assert error["next_step"].endswith("--json --harwell -- true") and not posted.called
