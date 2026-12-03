@@ -598,6 +598,31 @@
    "additionalProperties": false,
    "description": "What the repository's own files at the tip say its tests need around them.",
    "properties": {
+    "checks": {
+     "anyOf": [
+      {
+       "items": {
+        "enum": [
+         "race",
+         "sanitizer",
+         "miri",
+         "valgrind",
+         "fuzz",
+         "mutation",
+         "model"
+        ],
+        "type": "string"
+       },
+       "maxItems": 7,
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Checks"
+    },
     "ci": {
      "items": {
       "enum": [
@@ -999,6 +1024,18 @@
      "title": "File",
      "type": "integer"
     },
+    "fuzz": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Fuzz"
+    },
     "generated_header": {
      "anyOf": [
       {
@@ -1219,6 +1256,34 @@
      ],
      "default": null,
      "title": "Mock Refs"
+    },
+    "proof_refs": {
+     "anyOf": [
+      {
+       "maximum": 268435455,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Proof Refs"
+    },
+    "property_refs": {
+     "anyOf": [
+      {
+       "maximum": 268435455,
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Property Refs"
     },
     "sync_refs": {
      "anyOf": [
