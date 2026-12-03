@@ -20,7 +20,8 @@ def test_a_library_with_sql_words_in_comments_prose_tests_and_fixtures_names_no_
         {
             "parse.go": "package q\n// INSERT INTO users (id) VALUES (1)\n/* UPDATE users SET a = 1 */\n"
             'var help = "Update the cache set by the caller"\nvar msg = "delete from list"\n'
-            'var q = "SELECT name FROM " + table\n',
+            'var q = "SELECT name FROM " + table\nvar e = "CREATE TABLE statements need a primary key"\n'
+            'var a = "ALTER TABLE is not supported here"\n',
             "trim.py": 'def cut(x):\n    """Truncate unequal series to the shortest."""\n    # DELETE FROM t WHERE 1\n',
             "parse_test.go": 'package q\nvar q = "INSERT INTO users (id) VALUES (1)"\n',
             "testdata/seed.sql": "CREATE TABLE users (id int);\nINSERT INTO users (id) VALUES (1);\n",
@@ -103,6 +104,9 @@ def test_each_source_file_carries_its_counts_and_flags_and_a_language_not_read_c
             "db/migrations/0002_add.py": "class Migration(migrations.Migration):\n    operations = []\n",
             "fast.pyx": "cdef int f(): return 1\n",
             "main.zig": "pub fn main() void {}\n",
+            "swe_bench_adapter.py": "x = 1\n",
+            "benches/sort.rb": "m = Mutex.new\n",
+            "Api.cs": "class Api { void F() { lock (this) {} } }\n",
         }
     )
     assert rows["bridge.go"] | {"file": 0} == {
@@ -114,3 +118,6 @@ def test_each_source_file_carries_its_counts_and_flags_and_a_language_not_read_c
     )
     assert rows["db/migrations/0002_add.py"]["migration"] and rows["fast.pyx"]["ffi"] is True
     assert "sync_refs" not in rows["main.zig"] and "ffi" not in rows["main.zig"]
+    assert rows["swe_bench_adapter.py"]["bench"] is False and rows["benches/sort.rb"]["bench"] is True
+    assert rows["benches/sort.rb"]["sync_refs"] == 1 and "ffi" not in rows["benches/sort.rb"]  # no table: not sent
+    assert rows["Api.cs"]["sync_refs"] == 1 and "client_refs" not in rows["Api.cs"]

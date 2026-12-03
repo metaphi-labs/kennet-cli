@@ -99,8 +99,11 @@ WRITES = [
     )
 ]
 READS = re.compile(rf"\b(DELETE\s+)?(?:FROM|JOIN)\s+(?:ONLY\s+)?{_N}", _I)
+# DDL is read with what must follow the table's name (a column list, an action), so that a message about tables
+# ("CREATE TABLE statements need a primary key") declares none.
 DDL = re.compile(
-    rf"{_TABLE}{_N}|\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_N}(?:\s+RENAME\s+TO\s+{_N})?"
+    rf"{_TABLE}{_N}\s*(?:\(|(?:AS|LIKE)\b)|\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{_N}\s+"
+    rf"(?:RENAME\s+TO\s+{_N}|(?:ADD|DROP|ALTER|RENAME|MODIFY|CHANGE|ENABLE|DISABLE|OWNER|SET|ATTACH|DETACH|VALIDATE)\b)"
     rf"|\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?{_N}",
     _I,
 )
@@ -418,9 +421,7 @@ FFI = {
 }
 """A boundary to another language, as the language itself declares it: cgo, `extern "C"`, JNI, N-API, wasm-bindgen."""
 CYTHON = re.compile(r"\.p(yx|xd)\Z")  # a Cython file is the boundary itself
-BENCH_PATH = re.compile(
-    r"(^|/)(bench|benches|benchmarks?|asv_bench|perf)/|(^|[/_.-])bench(mark)?s?([_.-][^/]*)?\.\w+\Z", re.IGNORECASE
-)
+BENCH_PATH = re.compile(r"(^|/)(benches|benchmarks)/")
 BENCH = {
     k: re.compile(v, re.MULTILINE)
     for exts, v in (
@@ -434,7 +435,8 @@ BENCH = {
     )
     for k in exts
 }
-"""A benchmark as the language's own tooling finds it; any language, a file in a benchmarks folder or named one."""
+"""A benchmark as the language's own tooling finds it, or a file in a `benches/` or `benchmarks/` folder. A file's
+name says nothing."""
 CLIENTS = {
     k: [(re.compile(gate, re.MULTILINE), re.compile(made, re.DOTALL)) for gate, made in rows]
     for exts, rows in (
@@ -523,7 +525,8 @@ class Graph:
         return any(p.lower().endswith(".sql") for p in paths)
 
     def read(self, path: str, body: bytes, row: dict[str, Any]) -> dict[str, Any]:
-        """One tip file's counts and flags for its row; what it says of stores is kept."""
+        """One tip file's counts and flags for its row, each only where its language has a table for it; what the file
+        says of stores is kept."""
         ext, kind = row["ext"], row["kind"]
         if row.get("binary", True):
             return {}
@@ -541,15 +544,15 @@ class Graph:
         if kind == "test":
             return {"bench": bench}
         if ext == "sql":
-            return {"bench": False, "ffi": False, "migration": self._sql(path, text), "sync_refs": 0, "client_refs": 0}
+            return {"bench": bench, "migration": self._sql(path, text)}
         if ext in COBOL:  # its locks are CICS's and the file control's: none is counted
             for sql in embedded(text) if not ASIDE.search(path) else ():
                 self._refs(path, sql)
-            return {"bench": bench, "ffi": False, "migration": False, "sync_refs": 0, "client_refs": 0}
+            return {"bench": bench, "migration": False, "sync_refs": 0}
         code = functools.cache(lambda: strip(text, FAMILY[ext]))
 
-        def count(rx: re.Pattern[str] | None) -> int:
-            return len(rx.findall(code()[0])) if rx and rx.search(text) else 0
+        def count(rx: re.Pattern[str]) -> int:
+            return len(rx.findall(code()[0])) if rx.search(text) else 0
 
         migration = bool(MIGRATIONS.search(path) and MIGRATES.search(text))
         if QUOTED_SQL.search(text) and not ASIDE.search(path):
@@ -566,13 +569,14 @@ class Graph:
                 for m in rx.finditer(code()[0]):
                     name = m["n"] or m.groupdict().get("n2")
                     self.called.append((i, name.lower(), path, bool(m.groupdict().get("w"))))
-        return {
-            "bench": bench,
-            "ffi": bool(count(FFI.get(ext))),
-            "migration": migration,
-            "sync_refs": count(SYNC.get(ext)),
-            "client_refs": sum(count(made) for gate, made in CLIENTS.get(ext, ()) if gate.search(text)),
-        }
+        row: dict[str, Any] = {"bench": bench, "migration": migration}
+        if ext in FFI:
+            row["ffi"] = bool(count(FFI[ext]))
+        if ext in SYNC:
+            row["sync_refs"] = count(SYNC[ext])
+        if ext in CLIENTS:
+            row["client_refs"] = sum(count(made) for gate, made in CLIENTS[ext] if gate.search(text))
+        return row  # a field whose language has no table is not sent: not measured, never 0
 
     def _sql(self, path: str, text: str) -> bool:
         """A `.sql` file: a migration (its up half declares), named queries, or statements; whether a migration."""
