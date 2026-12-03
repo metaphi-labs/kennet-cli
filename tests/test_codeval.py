@@ -1902,28 +1902,48 @@ def _mainframe_repo(tmp_path, **files: str):
     return r
 
 
-def test_a_mainframe_codebase_says_its_batch_and_online_work(tmp_path):
-    jobs = _mainframe_repo(tmp_path, **{"jcl/RUNLEDG": "//RUNLEDG  JOB (ACCT),'LEDGER'\n//STEP1 EXEC PGM=LEDGER\n"})
-    assert codeval.mainframe(jobs) == {"batch": True, "online": False}
-    git(jobs, "rm", "-rq", "jcl")
-    (jobs / "src/MENU.cbl").write_text("           EXEC CICS SEND MAP('MENU') END-EXEC.\n")
-    git(jobs, "add", ".")
-    git(jobs, "commit", "-qm", "online")
-    assert codeval.mainframe(jobs) == {"batch": False, "online": True}
-    git(jobs, "rm", "-rq", "src")
-    (jobs / "calc.py").write_text("x = 1\n")
-    git(jobs, "add", ".")
-    git(jobs, "commit", "-qm", "no cobol")
-    assert codeval.mainframe(jobs) is None
+def _commit(r, **files: str):
+    for name, body in files.items():
+        (r / name).parent.mkdir(parents=True, exist_ok=True)
+        (r / name).write_text(body)
+    git(r, "add", ".")
+    git(r, "commit", "-qm", "more")
+
+
+SIGNON = """      * EXEC CICS SEND MAP('OLDMAP') END-EXEC.
+           EXEC CICS SEND MAP('SGNMAP')
+                     MAPSET('SIGNON')
+                     ERASE
+           END-EXEC.
+           EXEC CICS RECEIVE MAP('MENU') END-EXEC.
+"""
+
+
+def test_a_mainframe_codebase_is_read_from_what_it_declares(tmp_path):
+    r = _mainframe_repo(tmp_path, **{"jcl/RUNLEDG": "//RUNLEDG  JOB (ACCT),'LEDGER'\n//STEP1 EXEC PGM=LEDGER\n"})
+    assert codeval.mainframe(r) == {"batch": True, "online": False, "missing": None}
+    _commit(r, **{"src/SIGNON.cbl": SIGNON})
+    assert codeval.mainframe(r)["missing"] == codeval.NO_CSD
+    _commit(r, **{"csd/APP.csd": "DEFINE TRANSACTION(SG00) GROUP(APP) PROGRAM(SIGNON)\n"})
+    assert codeval.mainframe(r)["missing"] == codeval.NO_BMS.format("MENU, SIGNON")
+    _commit(
+        r, **{"bms/SIGNON.bms": "SIGNON  DFHMSD TYPE=&SYSPARM,MODE=INOUT\n", "bms/MENU.bms": "MENU DFHMSD TYPE=MAP\n"}
+    )
+    assert codeval.mainframe(r) == {"batch": True, "online": True, "missing": None}
+    git(r, "rm", "-rq", "src", "jcl")
+    _commit(r, **{"calc.py": "x = 1\n"})
+    assert codeval.mainframe(r) is None
 
 
 @respx.mock
-def test_a_cobol_codebase_with_neither_jcl_nor_cics_is_not_eligible_and_sends_nothing(tmp_path, capsys):
+def test_a_cobol_codebase_without_what_it_needs_fails_and_sends_nothing(tmp_path, capsys):
     r = _mainframe_repo(tmp_path)
     _signed_in()
     posted = respx.post(f"{API}/codeval").respond(json={"run": "cv_1", "object": "codeval", "decision": "decline"})
-    assert cli.main(["codeval", "--wait", str(r), "--harwell", "--", "true"]) == 0
-    assert "No JCL found. Codebase not eligible." in capsys.readouterr().out and not posted.called
+    assert cli.main(["codeval", "--wait", str(r), "--json", "--harwell", "--", "true"]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert (error["code"], error["message"]) == ("codebase_not_eligible", f"ledger_cbl: {codeval.NO_JCL}")
+    assert not posted.called
 
 
 @respx.mock
