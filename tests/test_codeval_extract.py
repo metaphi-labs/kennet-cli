@@ -151,7 +151,7 @@ def test_the_rule_pack_hash_is_stable_and_names_the_shipped_file():
 
 def test_the_server_cannot_send_rules():
     assert "rules" not in schema.defs()["Next"]["properties"]
-    nxt = {"batch": 1, "tip": True, "commits": [], "mutants": [], "blobs": [], "runs": 1, "run_minutes": 5,
+    nxt = {"batch": 1, "tip": True, "commits": [], "commits_most": 0, "blobs": [], "runs": 1, "run_minutes": 5,
            "hours_left": 1, "rules": {"patterns": []}}  # fmt: skip
     with pytest.raises(schema.Refused):
         schema.check("Next", nxt)

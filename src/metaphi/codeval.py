@@ -1,8 +1,8 @@
 """`kennet codeval`: measure a repository here and send Metaphi AI typed measurements (see `DOCS`).
 
 The client holds no judgement of its own. It reads the repository's git metadata into the closed profile
-(`codeval_schema`), sends it, and does what the server's answer says: build and test the commits it names, swap the
-operators it names, send the blob ids of the files it names. What it sends back is typed results under the same
+(`codeval_schema`), sends it, and does what the server's answer says: build and test the commits it names, send the blob
+ids of the files it names. What it sends back is typed results under the same
 schema: exits, seconds, counts, enums, and keyed hashes (HMAC under a key that never leaves this machine). Logs stay
 here; a run sends the sha256 of its log alone.
 """
@@ -35,7 +35,6 @@ from metaphi import (
     api,
     codebase_checks,
     codebase_env,
-    codebase_sites,
     codeval_runs,
     config,
     errors,
@@ -739,8 +738,6 @@ def _content(body: bytes, ext: str, kind: str, resolves: Callable[[str, str], bo
             found = [x if isinstance(x, str) else next(y for y in x if y) for x in pattern.findall(text)]
             inside = sum(resolves(x, ext) for x in found)
             row.update(imports_internal=inside, imports_external=len(found) - inside)
-    if kind == "source" and (ops := codebase_sites.counts(text, ext)) is not None:
-        row["ops"] = ops
     if kind == "test":
         row.update(
             env_refs=len(ENV_REF.findall(text)),
@@ -1402,13 +1399,13 @@ def _answer(got: dict[str, Any]) -> dict[str, Any]:
 
 def instructed(nxt: Any) -> None:
     """Refuse instructions the schema does not hold, before anything is run: the Next schema itself (its lists, runs
-    and run_minutes within their maxima), and no more commits, mutants, blobs or runs than a Results can answer."""
+    and run_minutes within their maxima), and no more commits, blobs or runs than a Results can answer."""
     try:
         schema.check("Next", nxt)
     except schema.Refused as e:
         raise schema.Refused(e.where, e.why, "follow") from None
     held = schema.defs()["Results"]["properties"]
-    for k in ("commits", "mutants", "blobs"):
+    for k in ("commits", "blobs"):
         if len(nxt[k]) > held[k]["maxItems"]:
             raise schema.Refused(f"Next.{k}", f"a batch answers at most {held[k]['maxItems']}", "follow")
     if nxt["runs"] > (most := schema.defs()["Side"]["properties"]["tests"]["maxItems"]):
@@ -1523,8 +1520,8 @@ def step(raw: dict[str, Any], key: bytes, tested: bool = True) -> dict[str, Any]
 
 
 def side(raw: dict[str, Any], key: bytes, part: str = "Side") -> dict[str, Any]:
-    """One tree built and tested, as the schema's `part` holds it: `Pre` (one test run), `Side` (a commit's or a
-    mutant's post side) or `Tip`, the only one measured beyond pass and fail."""
+    """One tree built and tested, as the schema's `part` holds it: `Pre` (one test run), `Side` (a commit's post
+    side) or `Tip`, the only one measured beyond pass and fail."""
     most = schema.defs()[part]["properties"]["tests"]["maxItems"]
     out: dict[str, Any] = {"tests": [step(t, key) for t in raw.get("tests", [])][:most]}
     if raw.get("build"):
@@ -1566,7 +1563,7 @@ def _complete(post: dict[str, Any], runs: int) -> bool:
 
 
 def _unit(raw: dict[str, Any] | None, key: bytes, sides: tuple[str, ...], runs: int) -> dict[str, Any]:
-    """A commit (both sides) or a mutant (its post side) as sent, or why it did not run: `cancelled` when the time
+    """A commit (both sides) as sent, or why it did not run: `cancelled` when the time
     Metaphi AI set ran out first, `unknown` when it could not be run here, or ran short of `runs` test runs."""
     if raw is None:
         return {"error": "cancelled"}
@@ -1911,10 +1908,9 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
     kept = local.kept
     instructed(nxt)
     revealable(local, nxt["blobs"])
-    mutants = [{"file": m["file"], "op": m["op"], "nth": m["nth"]} for m in nxt["mutants"]]
     key, source = local.key, set(kept.get("source") or [])
 
-    def ran(targets: list[int], edits: list[dict]) -> dict[str, Any]:
+    def ran(targets: list[int]) -> dict[str, Any]:
         return codebase_checks.run(
             local.path,
             local.name,
@@ -1929,7 +1925,6 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
             kept["paths"],
             bench.tip or None,
             stream,
-            edits,
         )
 
     out: dict[str, Any] = {
@@ -1942,7 +1937,6 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
         "machine": machine(bench.box, bench.found[0].image if bench.found else None),
         "toolchain": bench.toolchain(),
         "commits": [],
-        "mutants": [],
         "blobs": [],
     }
     if bench.unfound:  # nothing can be run here: each thing asked says why, and the tip alone when it is asked
@@ -1950,24 +1944,19 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
             out["tip"] = {"tests": [], "error": "no_command"}
         else:
             out["commits"] = [{"commit": i, "error": "no_command"} for i in nxt["commits"]]
-            out["mutants"] = [{**m, "error": "no_command"} for m in mutants]
         return timed(out, bench, began, spent)
     # The tip first: a tip that fails answers the batch alone, and nothing else is run.
-    raw = ran([], []) if nxt["tip"] and (nxt["commits"] or mutants) else None
+    raw = ran([]) if nxt["tip"] and nxt["commits"] else None
     failed = raw is not None and "error" in tip(raw.get("tip"), key, source)
     if not failed:
-        raw = ran(list(nxt["commits"]), mutants)
+        raw = ran(list(nxt["commits"]))
         runs = int(nxt["runs"])
         out["commits"] = [
             {"commit": i, **_unit(r, key, ("pre", "post"), runs)}
             for i, r in zip(nxt["commits"], raw["commits"], strict=False)
         ]
-        out["mutants"] = [
-            {**m, **_unit(r, key, ("post",), runs)} for m, r in zip(mutants, raw["mutants"], strict=False)
-        ]
         answered = {c["commit"] for c in out["commits"]}
         out["commits"] += [{"commit": i, "error": "cancelled"} for i in nxt["commits"] if i not in answered]
-        out["mutants"] += [{**m, "error": "cancelled"} for m in mutants[len(out["mutants"]) :]]
         out["blobs"] = blobs(local, nxt["blobs"])
     if (commands := bench.commands()) is not None:
         out["commands"] = commands
@@ -1980,7 +1969,7 @@ def measured(local: Local, bench: Bench, nxt: dict[str, Any], say: Callable[[str
     if nxt["tip"]:
         out["tip"] = tip(raw.get("tip") if raw else None, key, source)
         if "error" in out["tip"]:
-            out.update(commits=[], mutants=[], blobs=[])
+            out.update(commits=[], blobs=[])
     return timed(out, bench, began, spent)
 
 

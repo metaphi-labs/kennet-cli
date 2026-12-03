@@ -8,13 +8,13 @@ absolute path, or its URL, hashed), so two clones never share a run:
     run.json       the server's run id and the tip it was measured at
     profile.json   what the filed profile bound the run to: its tip, commit order and ids (never re-read from git)
     profile.pending.json   a restart's profile while the server has not answered it; refused, it is dropped
-    checks.jsonl   each finished unit (the tip, a commit, a mutant), written and synced before the next starts
+    checks.jsonl   each finished unit (the tip, a commit) and when it ended, written and synced before the next
     logs/          every build and test log, whole; only each log's sha256 is sent
     replaced/      the finished units of a measure a restart replaced, set aside and never read again
     sent/          every body sent, exactly as sent (before gzip): profile-N.json, results-N.json, never overwritten
     run.lock       held (flock) by the one process measuring this clone; held means a run is in flight
     job.json       that process: how it runs (launchd, systemd, process or here), its pid, its log
-    status.json    where the run stands: its state, the batch, the hours left, the last outcome
+    status.json    where the run stands: its state, the batch, the most commits it measures, the last outcome
     stopping       left by `kennet codeval stop`: the job ends for good, rather than going on at the next login
 """
 
@@ -237,6 +237,7 @@ class Run:
     def __init__(self, home: Path) -> None:
         self.home, self.lock = home, threading.Lock()
         self.units: dict[tuple[str, str, str], dict] = {}
+        self.ended: dict[tuple[str, str, str], float] = {}
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             lines = (home / JOURNAL).read_text().splitlines()
@@ -246,6 +247,8 @@ class Run:
             try:
                 row = json.loads(line)
                 self.units[(row["repo"], row["kind"], row["key"])] = row["row"]
+                if isinstance(row.get("at"), (int, float)):
+                    self.ended[(row["repo"], row["kind"], row["key"])] = float(row["at"])
             except (ValueError, KeyError, TypeError):
                 continue  # a line cut short by a kill: that unit runs again
 
@@ -255,13 +258,20 @@ class Run:
 
     def put(self, repo: str, kind: str, key: object, row: dict) -> None:
         k = json.dumps(key) if key != "" else ""
-        line = json.dumps({"repo": repo, "kind": kind, "key": k, "row": row}, separators=(",", ":")) + "\n"
+        at = time.time()
+        line = json.dumps({"repo": repo, "kind": kind, "key": k, "row": row, "at": at}, separators=(",", ":")) + "\n"
         with self.lock:
             with (self.home / JOURNAL).open("a") as f:
                 f.write(line)
                 f.flush()
                 os.fsync(f.fileno())
             self.units[(repo, kind, k)] = row
+            self.ended[(repo, kind, k)] = at
+
+    def finished(self, repo: str, kind: str) -> list[float]:
+        """When each finished unit of `kind` ended, in order."""
+        with self.lock:
+            return sorted(t for (r, k, _), t in self.ended.items() if r == repo and k == kind)
 
 
 def awake(pid: int) -> str | None:

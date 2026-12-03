@@ -242,38 +242,6 @@ def test_folder_of_clones(repo, tested, tmp_path):
     assert codeval.repositories([str(repo)]) == [str(repo)]
 
 
-def test_sites():
-    from metaphi import codebase_sites as cs
-
-    go = 'x := "a == b" // c < d\nif a == b && c < d { return a + b > 3 && true }\nch <- 1; i++; m[k]--\n/* || */\n'
-    assert cs.counts(go, "go") == {"cmp": 3, "logic": 2, "arith": 1, "bool": 1}
-    py = 'def f(a):\n    """a == b"""\n    # a or b\n    return a - 1 if a and not b else -a\n'
-    assert cs.counts(py, "py") == {"cmp": 0, "logic": 1, "arith": 1, "bool": 0}
-    assert cs.apply_edit(py, "py", "logic", 0).endswith("if a or not b else -a\n")
-    assert cs.apply_edit(go, "go", "cmp", 2) == go.replace("+ b > 3", "+ b >= 3")
-    assert cs.apply_edit(go, "go", "cmp", 3) is None and cs.counts("a == b", "md") is None
-    rs = "fn f<'a>(x: &'a str) -> bool { let c = 'x'; x.len() > 1 && true }"
-    assert cs.counts(rs, "rs") == {"cmp": 1, "logic": 1, "arith": 0, "bool": 1}
-
-
-@pytest.fixture
-def planted(tmp_path):
-    r = tmp_path / "falcon_sums"
-    (r / "tests").mkdir(parents=True)
-    git(r, "init", "-q", "-b", "main")
-    (r / "sums.py").write_text(
-        "def add(a, b):\n    return a + b\ndef pos(a):\n    return a > 0\n"
-        "def neg(a):\n    return a - 1  # hunter2 == x\n"
-    )
-    (r / "tests/test_sums.py").write_text(
-        "from sums import *\ndef test_add():\n    assert add(1, 2) == 3\n"
-        "def test_pos():\n    assert pos(1) and not pos(0)\n"
-    )
-    git(r, "add", ".")
-    git(r, "commit", "-qm", "sums")
-    return r
-
-
 WORKFLOW = """
 on: push
 jobs:
@@ -797,12 +765,6 @@ def test_annotated_tags_carry_the_taggers_time_and_lightweight_tags_none(repo):
         schema.check("Profile", {**doc, "git": {**doc["git"], "tags": [{**light, "tagger_tz": 0}]}})
 
 
-def test_operators_are_counted_by_class_and_nothing_of_the_line_is_kept(planted):
-    doc, _ = _profile(planted)
-    assert [f["ops"] for f in doc["files"] if "ops" in f] == [{"cmp": 1, "logic": 0, "arith": 2, "bool": 0}]
-    assert "hunter2" not in json.dumps(doc)
-
-
 def test_a_trailer_value_with_carriage_returns_is_one_trailer():
     block = (
         "Stacktrace: at A.B(String s) in c:\\Projects\\a.cs:line 1\r at C.D() in c:\\Projects\\b.cs\n"
@@ -870,14 +832,13 @@ def _signed_in():
 
 
 def _next(local_paths: dict, **more) -> dict:
-    calc = next(i for i, p in local_paths.items() if p == "calc.py")
     money = next(i for i, p in local_paths.items() if p == "money.py")
     return {
         "batch": 1,
         "measure": 0,
         "tip": True,
         "commits": [2],
-        "mutants": [{"file": calc, "op": "arith", "nth": 0}],
+        "commits_most": 1,
         "blobs": [money],
         "runs": 2,
         "run_minutes": 5,
@@ -919,7 +880,7 @@ def test_a_signed_in_run_with_no_terminal_goes_end_to_end(tested, tmp_path, caps
         "repos": [{"name": "falcon_calc", "run": "cv_1", "state": "done", "sent": str(local.home / "sent")}],
     }
     assert "sam@acme.test \u00b7 Acme" in err
-    assert "falcon_calc: batch 1: building and testing the latest commit, 1 commit, 1 mutant, 1 file id" in err
+    assert "falcon_calc: batch 1: building and testing the latest commit, 1 commit, 1 file id" in err
     assert f"Sent falcon_calc (cv_1). {cli.RECEIVED}" in err
 
     (profile,), (sent,) = _bodies(posted), _bodies(results)
@@ -936,9 +897,7 @@ def test_a_signed_in_run_with_no_terminal_goes_end_to_end(tested, tmp_path, caps
     assert commit["post"]["tests"][0]["exit"] == 0 and commit["post"]["tests"][0]["report"] == "junit"
     outcomes = commit["post"]["tests"][0]["outcomes"]
     assert len(outcomes) == 2 and all(re.fullmatch(r"[0-9a-f]{16}", k) for k in outcomes)
-    (mutant,) = sent["mutants"]
-    assert mutant["op"] == "arith" and mutant["post"]["tests"][0]["class"] == "test_assertion"
-    assert mutant["post"]["tests"][0]["step"] == "test" and sent["rules"] == extract.rules_hash()
+    assert sent["rules"] == extract.rules_hash()
     assert all(isinstance(t["took"], int) for t in commit["post"]["tests"]) and isinstance(sent["took"], int)
     assert sent["blobs"] == [
         {"file": asked["blobs"][0], "blob": codebase_checks._tree(tested, local.tip)["money.py"][1]}
@@ -968,7 +927,7 @@ def test_a_signed_in_run_with_no_terminal_goes_end_to_end(tested, tmp_path, caps
 def test_a_given_command_runs_in_a_container_where_an_engine_runs(engine, tested, tmp_path):
     _signed_in()
     _, local = _profile(tested)
-    asked = _next(local.kept["paths"], mutants=[])
+    asked = _next(local.kept["paths"])
     respx.post(f"{API}/codeval").respond(json={"run": "cv_1", "object": "codeval", "next": asked})
     results = respx.post(f"{API}/codeval/cv_1/results").respond(json={"done": True})
     command = _command(tmp_path)
@@ -1003,30 +962,26 @@ def test_a_full_stubbed_run_validates_part_by_part(tested, tmp_path, capsys, mon
     log.write_text("FAILED tests/test_calc.py::test_mul - assert 6 == 5\n")
     raw = {
         "commits": [{"pre": _measured_side(str(log)), "post": _measured_side(str(log))}] * 5,
-        "mutants": [{"post": _measured_side(str(log))}] * 4 + [{"broke": True}],
         "tip": _measured_side(str(log)),
     }
     monkeypatch.setattr(codebase_checks, "run", lambda *a, **k: raw)
     _signed_in()
     _, local = _profile(tested)
-    calc = next(i for i, p in local.kept["paths"].items() if p == "calc.py")
-    mutant = {"file": calc, "op": "arith", "nth": 0}
     money = next(i for i, p in local.kept["paths"].items() if p == "money.py")
     test = next(i for i, p in local.kept["paths"].items() if p == "tests/test_calc.py")
     raw["tip"]["coverage"] = [{"file": f, "unit": "line", "total": 9, "covered": 4} for f in (money, test)]
-    asked = _next(local.kept["paths"], commits=[1, 2, 3, 4, 5], mutants=[mutant] * 5, blobs=[money] * 64, runs=3)
+    asked = _next(local.kept["paths"], commits=[1, 2, 3, 4, 5], blobs=[money] * 64, runs=3)
     posted = respx.post(f"{API}/codeval").respond(json={"run": "cv_1", "object": "codeval", "next": asked})
     results = respx.post(f"{API}/codeval/cv_1/results").respond(json={"done": True})
     assert cli.main(["codeval", "--wait", str(tested), "--json", "--", _command(tmp_path)]) == 0
     (_,), (sent,) = _bodies(posted), _bodies(results)
     schema.check("Results", sent)
-    assert len(sent["commits"]) == 5 and len(sent["mutants"]) == 5 and len(sent["blobs"]) == 64
+    assert len(sent["commits"]) == 5 and len(sent["blobs"]) == 64
     for c in sent["commits"]:
         assert len(c["pre"]["tests"]) == 1 and len(c["post"]["tests"]) == 3
         for part in (c["pre"], c["post"]):
             assert set(part) == {"build", "tests"}, "only the tip is measured beyond pass and fail"
             assert set(part["build"]) == {"step", "class", "exit", "took", "log"}, "a build counts no tests"
-    assert sent["mutants"][-1] == {**mutant, "error": "unknown"}
     tip = sent["tip"]
     assert {"offline", "installed_bytes", "memory_peak_bytes", "coverage"} <= set(tip) and len(tip["tests"]) == 3
     run = tip["tests"][0]
@@ -1280,7 +1235,7 @@ def test_a_run_goes_on_against_its_filed_profile_when_the_tip_moves(tested, tmp_
     _signed_in()
     _, local = _profile(tested)
     filed_tip, money = local.tip, next(i for i, p in local.kept["paths"].items() if p == "money.py")
-    asked = _next(local.kept["paths"], commits=[], mutants=[])
+    asked = _next(local.kept["paths"], commits=[])
     posted = respx.post(f"{API}/codeval").respond(json={"run": "cv_4", "object": "codeval", "next": asked})
     respx.get(f"{API}/codeval/cv_4").respond(json={"state": "measuring", "next": asked})
     results = respx.post(f"{API}/codeval/cv_4/results").respond(json={"done": True})
@@ -1302,7 +1257,7 @@ def test_a_run_goes_on_against_its_filed_profile_when_the_tip_moves(tested, tmp_
 def test_a_run_whose_filed_tip_was_rewritten_away_restarts_at_the_tip(tested, tmp_path, capsys, monkeypatch):
     _signed_in()
     _, local = _profile(tested)
-    asked = _next(local.kept["paths"], commits=[], mutants=[])
+    asked = _next(local.kept["paths"], commits=[])
     posted = respx.post(f"{API}/codeval").mock(
         side_effect=[
             httpx.Response(200, json={"run": "cv_5", "object": "codeval", "measure": 0, "next": asked}),
@@ -1460,7 +1415,7 @@ def test_a_failed_tip_answers_the_batch_alone_and_nothing_else_runs(tested, tmp_
     monkeypatch.setattr(
         codebase_checks,
         "run",
-        lambda *a, **k: calls.append((a[5], a[13])) or {"tip": broke, "commits": [], "mutants": []},
+        lambda *a, **k: calls.append(a[5]) or {"tip": broke, "commits": []},
     )
     _signed_in()
     _, local = _profile(tested)
@@ -1470,8 +1425,8 @@ def test_a_failed_tip_answers_the_batch_alone_and_nothing_else_runs(tested, tmp_
     (sent,) = _bodies(results)
     schema.check("Results", sent)
     assert sent["tip"] == {"tests": [], "error": "dep_unresolved"}
-    assert (sent["commits"], sent["mutants"], sent["blobs"]) == ([], [], [])
-    assert calls == [([], [])], "only the tip was run"
+    assert (sent["commits"], sent["blobs"]) == ([], [])
+    assert calls == [[]], "only the tip was run"
 
 
 def test_a_post_side_short_of_its_runs_is_not_sent_as_run():
@@ -1547,7 +1502,7 @@ def test_a_tip_that_ends_in_the_environment_is_sent_once_and_finishes_and_a_reru
     monkeypatch.setattr(codebase_checks, "_side", lambda *a, **k: ran.append(1) or json.loads(json.dumps(ended)))
     _signed_in()
     _, local = _profile(tested)
-    asked = _next(local.kept["paths"], commits=[], mutants=[], blobs=[])
+    asked = _next(local.kept["paths"], commits=[], blobs=[])
     respx.post(f"{API}/codeval").respond(json={"run": "cv_11", "object": "codeval", "next": asked})
     respx.get(f"{API}/codeval/cv_11").respond(json={"state": "measuring", "next": asked})
     results = respx.post(f"{API}/codeval/cv_11/results").respond(json={"run": "cv_11", "next": asked})
@@ -1658,7 +1613,7 @@ def test_a_repository_with_no_command_found_sends_why_and_finishes(tested, capsy
     results = respx.post(f"{API}/codeval/cv_30/results").respond(json={"run": "cv_30", "done": True})
     assert cli.main(["codeval", "--wait", str(tested), "--json"]) == 0
     (sent,) = _bodies(results)
-    assert sent["tip"] == {"tests": [], "error": "no_command"} and sent["commits"] == sent["mutants"] == []
+    assert sent["tip"] == {"tests": [], "error": "no_command"} and sent["commits"] == []
     err = capsys.readouterr().err
     assert "falcon_calc: no build and test command was found" in err and cli.RECEIVED in err
 
@@ -1668,7 +1623,7 @@ def test_a_repository_with_no_command_found_sends_why_and_finishes(tested, capsy
 def test_results_another_measure_holds_measure_afresh_once(tested, tmp_path, capsys, code):
     _signed_in()
     _, local = _profile(tested)
-    asked = _next(local.kept["paths"], commits=[], mutants=[])
+    asked = _next(local.kept["paths"], commits=[])
     posted = respx.post(f"{API}/codeval").respond(
         json={"run": "cv_16", "object": "codeval", "measure": 0, "next": asked}
     )
@@ -1698,7 +1653,7 @@ def test_a_live_measure_other_than_the_one_filed_here_files_the_kept_profile_aga
 ):
     _signed_in()
     _, local = _profile(tested)
-    asked = _next(local.kept["paths"], commits=[], mutants=[])
+    asked = _next(local.kept["paths"], commits=[])
     posted = respx.post(f"{API}/codeval").mock(
         side_effect=[
             httpx.Response(200, json={"run": "cv_17", "object": "codeval", "measure": 0, "next": asked}),
@@ -1722,7 +1677,7 @@ def test_a_live_measure_other_than_the_one_filed_here_files_the_kept_profile_aga
 def test_a_refused_restart_leaves_the_clone_as_it_was(tested, tmp_path, capsys, monkeypatch):
     _signed_in()
     _, local = _profile(tested)
-    asked = _next(local.kept["paths"], commits=[], mutants=[])
+    asked = _next(local.kept["paths"], commits=[])
     limit = {"type": "invalid_request_error", "code": "restart_limit", "message": "m"}
     respx.post(f"{API}/codeval").mock(
         side_effect=[
@@ -1754,7 +1709,7 @@ def test_a_tip_that_ran_past_the_minutes_ends_the_run_plainly(tested, tmp_path, 
     monkeypatch.setattr(codebase_checks, "_side", lambda *a, **k: {"build": dict(built), "tests": [dict(slow)]})
     _signed_in()
     _, local = _profile(tested)
-    asked = _next(local.kept["paths"], commits=[], mutants=[], blobs=[], run_minutes=5)
+    asked = _next(local.kept["paths"], commits=[], blobs=[], run_minutes=5)
     respx.post(f"{API}/codeval").respond(json={"run": "cv_21", "object": "codeval", "measure": 0, "next": asked})
     respx.post(f"{API}/codeval/cv_21/results").respond(json={"run": "cv_21", "done": True})
     assert cli.main(["codeval", "--wait", str(tested), "--json", "--", "true"]) == 0
@@ -1810,11 +1765,11 @@ def test_after_the_profile_the_run_goes_on_in_the_background_and_a_rerun_says_wh
     assert argv[-6:] == [str(tested), "--wait", "--background", str(local.home), "--", "make test"]
 
     held = codeval_runs.hold(local.home)  # the job runs: it holds the clone's lock
-    codeval_runs.keep_status(local.home, batch=1, hours_left=1.5, last="profile sent at 09:00")
+    codeval_runs.keep_status(local.home, batch=1, last="profile sent at 09:00")
     try:
         assert cli.main(["codeval", str(tested)]) == 0
         out = capsys.readouterr().out
-        assert "falcon_calc: measuring in the background, batch 1, 1 h 30 min of build and test time left; " in out
+        assert "falcon_calc: measuring in the background, batch 1; " in out
         assert "last: profile sent at 09:00." in out and "Signed in" not in out
         assert cli.main(["codeval", str(tested), "--json"]) == 0
         (row,) = json.loads(capsys.readouterr().out)["repos"]
