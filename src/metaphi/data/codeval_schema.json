@@ -1170,31 +1170,6 @@
      "default": null,
      "title": "Mock Refs"
     },
-    "ops": {
-     "anyOf": [
-      {
-       "additionalProperties": {
-        "maximum": 268435455,
-        "minimum": 0,
-        "type": "integer"
-       },
-       "propertyNames": {
-        "enum": [
-         "cmp",
-         "logic",
-         "arith",
-         "bool"
-        ]
-       },
-       "type": "object"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Ops"
-    },
     "test_fns": {
      "anyOf": [
       {
@@ -1363,121 +1338,6 @@
    "title": "Machine",
    "type": "object"
   },
-  "Mutant": {
-   "additionalProperties": false,
-   "description": "One operator at the tip to swap, and the tip's tests to run over it: the `nth` operator of class `op` in the\nfile, counted as the profile counted `File.ops`.",
-   "properties": {
-    "file": {
-     "maximum": 2147483647,
-     "minimum": 0,
-     "title": "File",
-     "type": "integer"
-    },
-    "nth": {
-     "maximum": 268435455,
-     "minimum": 0,
-     "title": "Nth",
-     "type": "integer"
-    },
-    "op": {
-     "enum": [
-      "cmp",
-      "logic",
-      "arith",
-      "bool"
-     ],
-     "title": "Op",
-     "type": "string"
-    }
-   },
-   "required": [
-    "file",
-    "op",
-    "nth"
-   ],
-   "title": "Mutant",
-   "type": "object"
-  },
-  "MutantResult": {
-   "additionalProperties": false,
-   "description": "One instructed mutant: the tip's tests run over the swap, or why that could not be done.",
-   "properties": {
-    "error": {
-     "anyOf": [
-      {
-       "enum": [
-        "ok",
-        "dep_unresolved",
-        "dep_conflict",
-        "build_config",
-        "compile_source",
-        "compile_test",
-        "link",
-        "test_assertion",
-        "test_error",
-        "test_timeout",
-        "quality_gate",
-        "test_flaky",
-        "env_network",
-        "env_resource",
-        "env_timeout",
-        "env_toolchain_missing",
-        "env_permission",
-        "cancelled",
-        "unknown",
-        "no_command"
-       ],
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Error"
-    },
-    "file": {
-     "maximum": 2147483647,
-     "minimum": 0,
-     "title": "File",
-     "type": "integer"
-    },
-    "nth": {
-     "maximum": 268435455,
-     "minimum": 0,
-     "title": "Nth",
-     "type": "integer"
-    },
-    "op": {
-     "enum": [
-      "cmp",
-      "logic",
-      "arith",
-      "bool"
-     ],
-     "title": "Op",
-     "type": "string"
-    },
-    "post": {
-     "anyOf": [
-      {
-       "$ref": "#/$defs/Side"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null
-    }
-   },
-   "required": [
-    "file",
-    "op",
-    "nth"
-   ],
-   "title": "MutantResult",
-   "type": "object"
-  },
   "Next": {
    "additionalProperties": false,
    "description": "One batch of instructions. The CLI does exactly this and answers with `Results` naming the same `batch`.",
@@ -1508,6 +1368,12 @@
      "title": "Commits",
      "type": "array"
     },
+    "commits_most": {
+     "maximum": 30,
+     "minimum": 0,
+     "title": "Commits Most",
+     "type": "integer"
+    },
     "hours_left": {
      "maximum": 24,
      "minimum": 0,
@@ -1519,14 +1385,6 @@
      "minimum": 0,
      "title": "Measure",
      "type": "integer"
-    },
-    "mutants": {
-     "items": {
-      "$ref": "#/$defs/Mutant"
-     },
-     "maxItems": 5,
-     "title": "Mutants",
-     "type": "array"
     },
     "run_minutes": {
      "maximum": 240,
@@ -1550,7 +1408,7 @@
     "batch",
     "tip",
     "commits",
-    "mutants",
+    "commits_most",
     "blobs",
     "runs",
     "run_minutes",
@@ -1732,7 +1590,7 @@
   },
   "Results": {
    "additionalProperties": false,
-   "description": "One batch answered: every commit and mutant the batch named, each once, and the blob ids of the files it named,\nand nothing else.",
+   "description": "One batch answered: every commit the batch named, each once, and the blob ids of the files it named,\nand nothing else.",
    "properties": {
     "batch": {
      "maximum": 6,
@@ -1789,15 +1647,6 @@
      "minimum": 0,
      "title": "Measure",
      "type": "integer"
-    },
-    "mutants": {
-     "default": [],
-     "items": {
-      "$ref": "#/$defs/MutantResult"
-     },
-     "maxItems": 5,
-     "title": "Mutants",
-     "type": "array"
     },
     "rules": {
      "pattern": "^[0-9a-f]{64}$",
@@ -3969,6 +3818,6 @@
    "type": "object"
   }
  },
- "description": "What `kennet codeval` sends (kennet.codeval.profile.v1, kennet.codeval.results.v1) and the instructions it is answered with (Next). Closed: no field takes free text. What the results extract from running code and reading logs is capped at 500000 bits a step and 117000000 bits a measure, at most 6 measures a run (log2 of each field's domain, summed; hashes by x-bits, test keys as opaque ids, durations as buckets of x-bounds-ms). The cap bounds what the published client sends; a client the seller modifies and runs reveals only the seller's own data. The profile's git metadata is outside the cap: facts git already holds, not values extracted from content.",
+ "description": "What `kennet codeval` sends (kennet.codeval.profile.v1, kennet.codeval.results.v1) and the instructions it is answered with (Next). Closed: no field takes free text. What the results extract from running code and reading logs is capped at 500000 bits a step and 72000000 bits a measure, at most 6 measures a run (log2 of each field's domain, summed; hashes by x-bits, test keys as opaque ids, durations as buckets of x-bounds-ms). The cap bounds what the published client sends; a client the seller modifies and runs reveals only the seller's own data. The profile's git metadata is outside the cap: facts git already holds, not values extracted from content.",
  "title": "Kennet CodeVal"
 }

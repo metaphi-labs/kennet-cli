@@ -400,7 +400,7 @@ The profile, sent once per repository:
 | `deps`, `private_deps` | dependencies a lockfile resolved from a public registry, by ecosystem and name; a count of the rest, which takes every scoped npm package and, when an index of your own is configured (`[[tool.poetry.source]]`, Poetry or pip config, `PIP_INDEX_URL`), every Python package with no source of its own |
 | `authors` | per author a number, whether it is a bot, and a number standing for its email domain |
 | `dirs` | per folder a number and its parent's number |
-| `files` | per file a number, its folder's number, its extension and well-known name from fixed lists, its size, line, comment, indent and token counts, whether it is a CI file, counts of tests, mocks, imports and operators by class, and an HMAC of its content |
+| `files` | per file a number, its folder's number, its extension and well-known name from fixed lists, its size, line, comment, indent and token counts, whether it is a CI file, counts of tests, mocks and imports, and an HMAC of its content |
 | `commits` | per commit, the tip last: a number, its parents' numbers, author and committer numbers, the author's and committer's time and zone as git holds them (a `-0000` zone kept apart), whether it is signed, the lengths of its message, trailer keys and the coding tool a trailer names, whether it reverts or merges, and per changed file its number, status, lines added and deleted, and each hunk's start and length on both sides; the subject as an HMAC |
 
 The results, one per batch:
@@ -411,7 +411,7 @@ The results, one per batch:
 | `toolchain` | each tool used, from a fixed list, with its version number |
 | `commands` | whether the build and test came from CI, build files or you, each as an HMAC |
 | `services` | how many Compose services were asked for, how many started, how long they took (as a bucket), how many were refused |
-| `tip`, `commits`, `mutants` | per build and test run: the step it reached and the class it ended in from fixed lists, the kind of compile error and the compiler codes the shipped tables name (any other as `other`), the exit code, how long it took as a bucket, the sha256 of its log (the log stays here); per test run also counts of tests reported and passed and each test's outcome under the HMAC of its id; for the tip only, coverage per source file number, peak memory and the bytes installed. A tip that did not build or test sends only why, and the batch then runs and sends nothing else; a commit or mutant sends its runs or why it has none, never both |
+| `tip`, `commits` | per build and test run: the step it reached and the class it ended in from fixed lists, the kind of compile error and the compiler codes the shipped tables name (any other as `other`), the exit code, how long it took as a bucket, the sha256 of its log (the log stays here); per test run also counts of tests reported and passed and each test's outcome under the HMAC of its id; for the tip only, coverage per source file number, peak memory and the bytes installed. A tip that did not build or test sends only why, and the batch then runs and sends nothing else; a commit sends its runs or why it has none, never both |
 | `blobs` | the git ids of the files Metaphi AI named by number: only source files of at least 1 KiB; an instruction naming any other is refused before anything runs |
 | `rules` | the sha256 of the rule pack that read the logs |
 | `took` | how long the batch took, as a bucket |
@@ -484,8 +484,8 @@ the platform's service manager: a launchd agent in `~/Library/LaunchAgents` on m
 (lingering is turned on for the user so it outlives the login), else a detached process. The job is the same command
 with `--wait`; it outlives the terminal, sleep and a reboot (launchd starts it again at login, systemd at boot), and
 removes itself when the run ends. Its log is `logs/background.log` in the clone's state folder. At a terminal,
-`kennet codeval` stays on a live view of the run until it ends: a bar of the run's time and a line for each kind of
-work in its current batch. Ctrl-C closes the view and the run goes on. Run `kennet codeval` again to bring the view
+`kennet codeval` stays on a live view of the run until it ends: a bar of its work done, the most time it may still take
+at the pace measured on this machine, and a line for each kind of work. Ctrl-C closes the view and the run goes on. Run `kennet codeval` again to bring the view
 back; with `--json`, or with no terminal, it prints where the run stands and returns. It starts nothing. `kennet codeval
 stop` stops it: what is running ends, and its containers and networks are removed. `--wait` keeps the whole run in
 the foreground, for CI and scripts; Ctrl-C or SIGTERM stops it the same way.

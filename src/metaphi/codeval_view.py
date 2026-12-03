@@ -1,5 +1,5 @@
-"""The live view of runs measuring in the background: a bar of each run's time, and a line per kind of work in the
-batch it is on, read from the run's status and journal on this machine."""
+"""The live view of runs measuring in the background: a bar of each run's work done, the time it may still take, and
+a line per kind of work, read from the run's status and journal on this machine."""
 
 from __future__ import annotations
 
@@ -19,34 +19,35 @@ CLOSED = "Closed the view; measuring goes on. `kennet codeval` brings it back."
 
 
 def progress(home: Path, now: float) -> dict[str, Any]:
-    """Where the run in `home` stands: its name, state, the share of its time used, the time left, and the units of
-    its batch, each asked and done."""
+    """Where the run in `home` stands: its name, state, the share of its work done, the most time left (`left`), and
+    its work, each kind asked and done. The work is the latest commit and at most `commits_most` past commits, which
+    the server says with each batch. The time left is those still to run at the pace the finished ones set on this
+    machine, from the latest commit's end to the last commit's (a mean, so it does not swing with each commit); None
+    until a past commit has finished."""
     st, job = codeval_runs.status(home), codeval_runs.job(home)
     name = st.get("name") or job.get("name") or home.name
     state = st.get("state") or "measuring"
     if state not in ENDED and not codeval_runs.in_flight(home) and not _alive(job):
         state = "paused"
-    asked = st.get("asked") or {}
+    asked, most = st.get("asked") or {}, st.get("commits_most")
     units: list[tuple[str, int, int]] = []
+    share, left = (1.0 if state in ("done", "sent") else 0.0), None
     if asked:
         ledger = codeval_runs.Run(home)
-        if asked.get("tip"):
-            units.append(("tip", 1, int(ledger.get(name, "tip") is not None)))
-        if commits := asked.get("commits") or []:
-            units.append(("commits", len(commits), sum(ledger.get(name, "commit", c) is not None for c in commits)))
-        if edits := asked.get("edits") or []:
-            units.append(("edits", len(edits), sum(ledger.get(name, "edit", list(e)) is not None for e in edits)))
-    budget, left = float(st.get("budget_h") or 0), float(st.get("hours_left") or 0)
-    gone = max(0.0, now - float(st.get("batch_at") or now)) / 3600
-    share = 1.0 if state in ("done", "sent") else min((budget - left + gone) / budget, 0.99) if budget else 0.0
-    return {
-        "name": name,
-        "state": state,
-        "share": max(share, 0.0),
-        "left_h": max(left - gone, 0.0),
-        "units": units,
-        "error": st.get("error"),
-    }
+        tipped = ledger.finished(name, "tip")
+        ended = ledger.finished(name, "commit")
+        if asked.get("tip") or tipped:
+            units.append(("tip", 1, int(bool(tipped) or ledger.get(name, "tip") is not None)))
+        if isinstance(most, int) and most > 0:
+            units.append(("commits", most, min(len(ended), most)))
+            if state not in ("done", "sent"):
+                share = min((units[0][2] + len(ended)) / (1 + most), 0.99)
+            start = tipped[-1] if tipped else None
+            gaps = len(ended) if start is not None else len(ended) - 1
+            if gaps > 0 and len(ended) < most:
+                pace = (ended[-1] - (start if start is not None else ended[0])) / gaps
+                left = max(pace * (most - len(ended)) - (now - ended[-1]), 0.0)
+    return {"name": name, "state": state, "share": share, "left": left, "units": units, "error": st.get("error")}
 
 
 def _alive(job: dict[str, Any]) -> bool:
@@ -68,8 +69,13 @@ def _alive(job: dict[str, Any]) -> bool:
 LABELS = {
     "tip": ("Building and testing the latest commit", "Built and tested the latest commit"),
     "commits": ("Testing past commits", "Tested past commits"),
-    "edits": ("Running test-strength edits", "Ran test-strength edits"),
 }
+
+
+def most_left(seconds: float) -> str:
+    """The time a run may still take, said as the most it is: the server may stop it sooner."""
+    said = about(seconds)
+    return f"{said} left" if not said.startswith("about ") else "at most " + said.removeprefix("about ") + " left"
 
 
 def render(view: dict[str, Any], frame: int, stream: IO[str]) -> list[str]:
@@ -87,8 +93,7 @@ def render(view: dict[str, Any], frame: int, stream: IO[str]) -> list[str]:
     pct = f"{round(view['share'] * 100):>3}%"
     if state in ("done", "sent"):
         return [f"{name}  {bar}  {pct}", palette.paint("✓", "ok", stream) + " Measured. You can close this terminal."]
-    left = about(view["left_h"] * 3600)
-    lines = [f"{name}  {bar}  {pct}   {left} left"]
+    lines = [f"{name}  {bar}  {pct}" + (f"   {most_left(view['left'])}" if view["left"] is not None else "")]
     if not view["units"]:
         return [*lines, f"  {SPIN[frame % len(SPIN)]} Setting up the build"]
     spun = False

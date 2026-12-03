@@ -478,48 +478,6 @@ def _ran_side(
     return side
 
 
-def _apply(path: Path, ext: str, op: str, nth: int) -> None:
-    from metaphi.codebase_sites import apply_edit
-
-    got = apply_edit(path.read_bytes().decode("latin-1"), ext, op, nth)
-    if got is None:
-        raise LookupError(f"{op} {nth}")
-    path.write_bytes(got.encode("latin-1"))
-
-
-def _edited(
-    repo: Path,
-    tree: dict,
-    plan: Plan,
-    runs: int,
-    logs: _Logs,
-    label: str,
-    path: str,
-    op: str,
-    nth: int,
-    found: tuple[Recipe, str | None] | None,
-    jobs: int,
-) -> dict[str, Any]:
-    from metaphi.codeval import _ext
-
-    with tempfile.TemporaryDirectory(prefix="kennet-test-", ignore_cleanup_errors=True) as scratch:
-        post = _side(
-            repo,
-            tree,
-            Path(scratch),
-            plan,
-            {**allowed(dict(os.environ)), "KENNET_TESTS": ""},
-            runs,
-            logs,
-            label,
-            lambda _s: None,
-            found,
-            jobs,
-            lambda src: _apply(src / path, _ext(path), op, nth),
-        )
-    return {"post": post}
-
-
 def _changed(repo: Path, parent: str, sha: str) -> tuple[list[str], str]:
     from metaphi.codeval import SOURCE, _ext, _kind, _out
 
@@ -824,13 +782,10 @@ def run(
     paths: dict[int, str] | None = None,
     tipped: dict[str, Any] | None = None,
     stream: IO[str] | None = None,
-    edits: list[dict] | None = None,
 ) -> dict[str, Any]:
     board = live.Board(name, stream, say)
     try:
-        return _checks(
-            repo, name, tip, commits, order, targets, runs, plan, board.say, found, paths, tipped, board, edits or []
-        )
+        return _checks(repo, name, tip, commits, order, targets, runs, plan, board.say, found, paths, tipped, board)
     finally:
         board.close()
 
@@ -849,21 +804,15 @@ def _checks(
     paths: dict[int, str] | None,
     tipped: dict[str, Any] | None,
     board: live.Board,
-    edits: list[dict],
 ) -> dict[str, Any]:
     shas = {i: sha for sha, i in order.items()}
     by_id = {c["commit"]: c for c in commits}
     logs = _Logs((plan.logs or Path.cwd() / "kennet-test-logs") / name)
     given = plan.test is not None
-    out: dict[str, Any] = {
-        "stopped": "done",
-        "commits": [],
-        "mutants": [],
-    }
+    out: dict[str, Any] = {"stopped": "done", "commits": []}
     at_once, jobs = 1, os.cpu_count() or 1  # the tip runs alone, on every core
     if not given and found is None:
         out["commits"] = [{"commit": i, "broke": True} for i in targets]
-        out["mutants"] = [{**b, "broke": True} for b in edits]
         return out
     tip_s: float | None = None
     ledger = plan.ledger
@@ -928,33 +877,20 @@ def _checks(
                 + tested
             )
 
-    before = (
-        sum(ledger.get(name, "commit", i) is not None for i in targets)
-        + sum(ledger.get(name, "edit", [b.get("file"), b.get("op"), b.get("nth")]) is not None for b in edits)
-        if ledger
-        else 0
-    )
+    before = sum(ledger.get(name, "commit", i) is not None for i in targets) if ledger else 0
     if before:
-        say(f"{name}: {before} of {len(targets) + len(edits)} past commits and edits were run before; running the rest")
+        say(f"{name}: {before} of {len(targets)} past commits were run before; running the rest")
     box = found[1] if found else None
     budget = codebase_setup.memory_budget(box) if box else None
-    at_once, jobs = (
-        (1, os.cpu_count() or 1) if plan.alone else workers(len(targets) + len(edits) - before, peak, budget)
-    )
+    at_once, jobs = (1, os.cpu_count() or 1) if plan.alone else workers(len(targets) - before, peak, budget)
     if box and budget:
         plan = dataclasses.replace(plan, memory=max(budget // at_once, 1 << 30))
-    eta = Eta(len(targets) + len(edits) - before, at_once, tip_s, time.monotonic() + plan.hours * 3600 / at_once)
-    if targets or edits:
-        work = " and ".join(
-            f"{k} {what}{'s' if k != 1 else ''}"
-            for k, what in ((len(targets), "past commit"), (len(edits), "edit"))
-            if k
-        )
+    eta = Eta(len(targets) - before, at_once, tip_s, time.monotonic() + plan.hours * 3600 / at_once)
+    if targets:
         took = eta.first()
         say(
-            f"{name}: building and testing {work}"
+            f"{name}: building and testing {len(targets)} past commit{'s' if len(targets) != 1 else ''}"
             + (f", {took}" if took else "")
-            + f"; it stops after {plan.hours:g} h of build and test time"
         )
     gate = Gate()
     tip_side = out.get("tip")
@@ -967,7 +903,7 @@ def _checks(
             spent[0] += _spent(row)
 
     def over() -> bool:
-        """The hours are the past commits' and edits' own run seconds, summed as the service sums them (the shared
+        """The hours are the past commits' own run seconds, summed as the service sums them (the shared
         attempt of a unit rerun alone not counted): what is claimed as stopped for its hours always spent them."""
         with lock:
             return spent[0] >= budget
@@ -1028,73 +964,25 @@ def _checks(
         spend(row)
         return row
 
-    tip_tree, where = _tree(repo, tip), paths or {}
-
-    def edited(n: int, b: dict) -> dict | None:
-        key = [b.get("file"), b.get("op"), b.get("nth")]
-        if ledger and (kept := ledger.get(name, "edit", key)) is not None and not _env_ended(kept.get("post")):
-            spend(kept)
-            return kept
-        if over() or STOP.is_set():
-            return None
-        label = f"{n:03d}-tip"
-        began = time.monotonic()
-        eta.begin(n)
-        board.begin(label)
-        try:
-
-            def attempt(at: str) -> dict:
-                return _edited(repo, tip_tree, plan, runs, logs, at, where[b["file"]], b["op"], b["nth"], found, jobs)
-
-            got, _took = measured(("edit", n), label, attempt)
-            row = {**b, **got}
-            if STOP.is_set():
-                return None
-        except Exception as e:  # noqa: BLE001
-            if STOP.is_set():
-                return None
-            board.end(label, False, f"{name}: {label} could not run ({type(e).__name__})", eta.end(n, 0.0, False))
-            return {**b, "broke": True}
-        built = (row["post"].get("build") or {}).get("exit", 0)
-        line = f"{name}: {label} build {'ok' if built == 0 else 'failed'} ({n - len(targets)}/{len(edits)})"
-        board.end(label, built == 0, line, eta.end(n, time.monotonic() - began, built == 0))
-        if ledger and not _env_ended(row.get("post")):
-            ledger.put(name, "edit", key, row)
-        spend(row)
-        return row
-
-    units = [(one, n, i) for n, i in enumerate(targets, 1)] + [
-        (edited, n, b) for n, b in enumerate(edits, len(targets) + 1)
-    ]
+    units = [(one, n, i) for n, i in enumerate(targets, 1)]
     rows: list[dict | None] = []
-    done: list[dict | None] = []
     if units:
-        board.stage(
-            "past commits and edits" if targets and edits else "past commits" if targets else "edits", len(units)
-        )
+        board.stage("past commits", len(units))
         # Not `with ThreadPoolExecutor`: on a stop its exit would wait for every queued unit. A stop ends the
         # commands running, drops the units queued, and waits only for the running ones to put their containers away.
         pool = concurrent.futures.ThreadPoolExecutor(at_once)
         try:
             with plan.steps.step("commits", at_once=at_once):
-                got = list(pool.map(lambda u: u[0](u[1], u[2]), units))
+                rows = list(pool.map(lambda u: u[0](u[1], u[2]), units))
         except BaseException:
             STOP.set()
             raise
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
-        rows, done = got[: len(targets)], got[len(targets) :]
-        board.close(
-            "; ".join(
-                _summary(name, what, part, len(part), board)
-                for what, part in (("past commits", rows), ("edits", done))
-                if part
-            )
-        )
-    if None in rows or None in done:
+        board.close(_summary(name, "past commits", rows, len(rows), board))
+    if None in rows:
         out["stopped"] = "hours"
     out["commits"] = rows  # None: not run, the hours spent first
-    out["mutants"] = done
     return out
 
 

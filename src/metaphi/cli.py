@@ -490,24 +490,12 @@ def _batch_line(name: str, nxt: dict[str, Any]) -> str:
         f"{n} {what}{'s' if n != 1 else ''}"
         for n, what in (
             (len(nxt["commits"]), "commit"),
-            (len(nxt["mutants"]), "mutant"),
             (len(nxt["blobs"]), "file id"),
         )
         if n
     ]
     work = (["the latest commit"] if nxt["tip"] else []) + parts
-    hours = codebase_hours(float(nxt["hours_left"]))
-    return (
-        f"{name}: batch {nxt['batch']}: building and testing "
-        + (", ".join(work) or "nothing")
-        + f" \u00b7 {hours} left"
-    )
-
-
-def codebase_hours(h: float) -> str:
-    from metaphi.codebase_checks import about
-
-    return about(h * 3600).removeprefix("about ")
+    return f"{name}: batch {nxt['batch']}: building and testing " + (", ".join(work) or "nothing")
 
 
 # The one thing the owner is told of the outcome, accepted or declined alike: Metaphi AI follows up by email.
@@ -583,22 +571,23 @@ def _clock() -> str:
 
 def _in_flight(home: Path) -> tuple[dict[str, Any], list[str]]:
     """Where a run in flight stands, from its own records on this machine: the row --json prints, and the lines."""
-    from metaphi import codeval_runs
+    from metaphi import codeval_runs, codeval_view
 
     job, st = codeval_runs.job(home), codeval_runs.status(home)
     name = job.get("name") or home.name
+    left = codeval_view.progress(home, time.time())["left"]
     row = {
         "name": name,
         "run": st.get("run"),
         "state": "measuring",
         "batch": st.get("batch"),
-        "hours_left": st.get("hours_left"),
+        "most_seconds_left": None if left is None else round(left),
         "last": st.get("last"),
         "log": job.get("log"),
     }
     parts = [f"batch {st['batch']}"] if st.get("batch") else []
-    if isinstance(st.get("hours_left"), (int, float)):
-        parts.append(f"{codebase_hours(float(st['hours_left']))} of build and test time left")
+    if left is not None:
+        parts.append(codeval_view.most_left(left))
     where = "in another terminal" if job.get("how") == "here" else "in the background"
     line = f"{name}: measuring {where}" + (f", {', '.join(parts)}" if parts else "")
     if st.get("last"):
@@ -841,19 +830,12 @@ def _codeval_measure(
                 _AWAKE.append(os.getpid())
             bench = bench or codeval.Bench(local, a.run_command, say)
             nxt = got["next"]
-            budget = max(float(codeval_runs.status(local.home).get("budget_h") or 0), float(nxt["hours_left"]))
             codeval_runs.keep_status(
                 local.home,
                 name=local.name,
                 batch=nxt["batch"],
-                hours_left=nxt["hours_left"],
-                budget_h=budget,
-                batch_at=time.time(),
-                asked={
-                    "tip": bool(nxt["tip"]),
-                    "commits": list(nxt["commits"]),
-                    "edits": [[m["file"], m["op"], m["nth"]] for m in nxt["mutants"]],
-                },
+                commits_most=nxt["commits_most"],
+                asked={"tip": bool(nxt["tip"]), "commits": list(nxt["commits"])},
             )
             say(_batch_line(local.name, nxt))
             results = codeval.measured(local, bench, nxt, say)

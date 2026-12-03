@@ -9,27 +9,37 @@ def _run(home, **status):
     codeval_runs.keep_status(
         home,
         **{"name": "linenoise", "state": "measuring", **status},
-        budget_h=2.0,
-        hours_left=1.0,
-        batch_at=time.time(),
-        asked={"tip": True, "commits": [3, 7, 9], "edits": [["a.c", "cmp", 1], ["a.c", "cmp", 2]]},
+        commits_most=30,
+        asked={"tip": True, "commits": [3, 7, 9]},
     )
     ledger = codeval_runs.Run(home)
     ledger.put("linenoise", "tip", "", {})
     ledger.put("linenoise", "commit", 7, {})
+    return ledger
 
 
-def test_the_view_counts_the_batch_from_the_journal_and_the_time_from_the_status(tmp_path):
-    _run(tmp_path)
+def test_time_left_is_the_commits_left_at_the_pace_measured_here_never_the_cap(tmp_path, monkeypatch):
+    codeval_runs.keep_status(tmp_path, name="linenoise", state="measuring", commits_most=30,
+                             asked={"tip": True, "commits": [3, 7, 9]})  # fmt: skip
     codeval_runs.keep_job(tmp_path, pid=os.getpid())
-    view = codeval_view.progress(tmp_path, time.time())
-    assert view["units"] == [("tip", 1, 1), ("commits", 3, 1), ("edits", 2, 0)]
-    assert round(view["share"], 2) == 0.5 and round(view["left_h"], 2) == 1.0
+    ledger = codeval_runs.Run(tmp_path)
+    for at, kind, key in ((1000.0, "tip", ""), (1600.0, "commit", 7)):  # the tip ends, then a commit every 10 min
+        monkeypatch.setattr(codeval_runs.time, "time", lambda at=at: at)
+        if kind == "commit":
+            monkeypatch.undo()
+            assert codeval_view.progress(tmp_path, 1500.0)["left"] is None, "no time until a past commit has finished"
+            monkeypatch.setattr(codeval_runs.time, "time", lambda at=at: at)
+        ledger.put("linenoise", kind, key, {})
+    monkeypatch.setattr(codeval_runs.time, "time", lambda: 2200.0)
+    ledger.put("linenoise", "commit", 3, {})
+    monkeypatch.undo()
+    view = codeval_view.progress(tmp_path, 2200.0)
+    assert view["units"] == [("tip", 1, 1), ("commits", 30, 2)] and view["left"] == 28 * 600
+    assert round(view["share"], 2) == round(3 / 31, 2)
     lines = codeval_view.render(view, 0, io.StringIO())
-    assert lines[0].startswith("linenoise  " + "━" * 16 + "─" * 16 + "   50%   about 1 h left")
+    assert lines[0].endswith("10%   at most 4 h 40 min left")
     assert lines[1].startswith("  ✓ Built and tested the latest commit")
-    assert lines[2].startswith("  ⠋ Testing past commits") and lines[2].endswith("1 / 3")
-    assert lines[3].startswith("  · Running test-strength edits") and lines[3].endswith("0 / 2")
+    assert lines[2].startswith("  ⠋ Testing past commits") and lines[2].endswith("2 / 30")
 
 
 def test_the_view_ends_with_the_run(tmp_path):
