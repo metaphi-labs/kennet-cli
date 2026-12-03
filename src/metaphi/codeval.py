@@ -1170,85 +1170,22 @@ DOCS = "https://docs.metaphi.ai/kennet/data-licensing/codeval#data-collected"
 COBOL_SOURCE = (".cbl", ".cob", ".cobol")
 HARWELL_ASK = "COBOL codebases need to run on Harwell, our mainframe toolchain. Do you want to continue? Y/N?"
 NO_JCL = "No JCL found. Codebase not eligible."
-NO_CSD = "No CICS resource definitions (CSD) found. Codebase not eligible."
-NO_BMS = "No BMS source for mapset {}. Codebase not eligible."
-# what a mainframe codebase declares, in the syntax the mainframe reads: a JCL job card, a program's EXEC CICS, a
-# DFHCSDUP DEFINE TRANSACTION, and a BMS DFHMSD macro under its mapset's label
 JOB_CARD = r"^//[A-Z0-9#@$]{1,8}[[:space:]]+JOB([[:space:]]|$)"
 CICS = r"EXEC[[:space:]]+CICS"
-CSD = r"DEFINE[[:space:]]+TRANS(ACTION)?[[:space:]]*\("
-MAPSET = re.compile(r"^([A-Z0-9#@$]{1,8})\s+DFHMSD\b", re.IGNORECASE | re.MULTILINE)
-_EXEC_CICS = re.compile(r"\bEXEC\s+CICS\b(.*?)\bEND-EXEC\b", re.IGNORECASE | re.DOTALL)
-_MAP_VERB = re.compile(r"^\s*(?:SEND|RECEIVE)\s+MAP\s*\(", re.IGNORECASE)
-_OPTION = r"\b{}\s*\(\s*['\"]([^'\"]+)['\"]\s*\)"
 
 
-def mainframe(repo: Path, at: str = "HEAD") -> dict[str, Any] | None:
-    """What of a mainframe codebase the commit `at` holds, read from what the codebase declares: None with no COBOL
-    source; else whether it has batch work (a JCL member with a job card) and online work (a program that calls
-    CICS), and `missing`, why it cannot run as it stands, or None: no job and no transaction, online work with no
-    CSD to define its transactions, or a mapset a program sends or receives with no BMS source."""
+def mainframe(repo: Path, at: str = "HEAD") -> dict[str, bool] | None:
+    """What of a mainframe codebase the commit `at` holds: None with no COBOL source; else whether it has batch work
+    (a JCL member with a JOB card) and online work (a program that calls CICS)."""
     names = _out(repo, "ls-tree", "-r", "--name-only", "-z", at).split(b"\0")
     if not any(n.decode("utf-8", "surrogateescape").lower().endswith(COBOL_SOURCE) for n in names if n):
         return None
-    batch, online = _holds(repo, at, JOB_CARD), _holds(repo, at, CICS, "-i")
-    missing = None
-    if not (batch or online):
-        missing = NO_JCL
-    elif online and not _holds(repo, at, CSD, "-i"):
-        missing = NO_CSD
-    elif online:
-        sources = _texts(repo, at, r"DFHMSD", "-i")
-        have = {m.upper() for text in sources for m in MAPSET.findall(text)}
-        sent = {m for text in _texts(repo, at, CICS, "-i") for m in _mapsets(text)}
-        if lacking := sorted(sent - have):
-            missing = NO_BMS.format(", ".join(lacking))
-    return {"batch": batch, "online": online, "missing": missing}
-
-
-def _mapsets(program: str) -> set[str]:
-    """The mapsets a program's SEND MAP and RECEIVE MAP name as literals: MAPSET, or the map's own name without it."""
-    live = "\n".join(line for line in program.splitlines() if line[6:7] not in ("*", "/"))
-    out = set()
-    for m in _EXEC_CICS.finditer(live):
-        body = m[1]
-        if not _MAP_VERB.match(body):
-            continue
-        named = re.search(_OPTION.format("MAPSET"), body, re.IGNORECASE) or re.search(
-            _OPTION.format("MAP"), body, re.IGNORECASE
-        )
-        if named:
-            out.add(named[1].strip().upper())
-    return out
+    return {"batch": _holds(repo, at, JOB_CARD), "online": _holds(repo, at, CICS, "-i")}
 
 
 def _holds(repo: Path, at: str, pattern: str, *flags: str) -> bool:
     grep = _git(repo, "grep", "-I", "-q", "-E", *flags, pattern, at)
     return subprocess.run(grep, capture_output=True, env=_ENV, check=False).returncode == 0
-
-
-def _texts(repo: Path, at: str, pattern: str, *flags: str) -> list[str]:
-    """The text of each file at `at` that matches `pattern`, as latin-1: a mainframe codebase is single-byte."""
-    grep = _git(repo, "grep", "-I", "-l", "-z", "-E", *flags, pattern, at)
-    found = [f for f in subprocess.run(grep, capture_output=True, env=_ENV, check=False).stdout.split(b"\0") if f]
-    if not found:
-        return []
-    got = subprocess.run(
-        _git(repo, "cat-file", "--batch"), input=b"\n".join(found) + b"\n", capture_output=True, env=_ENV, check=False
-    )
-    if got.returncode != 0:
-        raise Unreadable("cat-file")
-    out, data, pos = [], got.stdout, 0
-    for _ in found:
-        nl = data.index(b"\n", pos)
-        head = data[pos:nl].split()
-        if len(head) != 3:
-            pos = nl + 1
-            continue
-        size = int(head[2])
-        out.append(data[nl + 1 : nl + 1 + size].decode("latin-1"))
-        pos = nl + 1 + size + 1
-    return out
 
 
 class Local:
