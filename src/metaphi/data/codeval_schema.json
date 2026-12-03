@@ -529,7 +529,7 @@
   },
   "Dependency": {
    "additionalProperties": false,
-   "description": "A dependency the lockfiles resolve from the ecosystem's public registry, by its public name; one resolved from\nanywhere else (a private registry, a path, a git URL) is counted in `Profile.private_deps`, never named.",
+   "description": "A dependency the lockfiles resolve from the ecosystem's public registry, by its public name; one resolved from\nanywhere else (a private registry, a path, a git URL) is counted in `Profile.private_deps`, never named. Go keeps\nno such record: a Go module is named by its path, as `go.mod` requires it, whoever hosts it.",
    "properties": {
     "eco": {
      "enum": [
@@ -557,11 +557,11 @@
      "type": "string"
     },
     "name": {
-     "pattern": "^[a-z0-9][a-z0-9._-]{0,99}$",
+     "pattern": "^[a-z0-9][a-z0-9._~/-]{0,199}$",
      "title": "Name",
      "type": "string",
      "x-bits": 23,
-     "x-bits-why": "the names the public registries hold (under 2^23)"
+     "x-bits-why": "the names the public registries hold (under 2^23); a Go module path is its own"
     }
    },
    "required": [
