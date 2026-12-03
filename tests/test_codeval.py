@@ -881,7 +881,7 @@ def test_a_signed_in_run_with_no_terminal_goes_end_to_end(tested, tmp_path, caps
     }
     assert "sam@acme.test \u00b7 Acme" in err
     assert "falcon_calc: batch 1: building and testing the latest commit, 1 commit, 1 file id" in err
-    assert f"Sent falcon_calc (cv_1). {cli.RECEIVED}" in err
+    assert f"Assessment submitted (cv_1).\n  {cli.RECEIVED}" in err
 
     (profile,), (sent,) = _bodies(posted), _bodies(results)
     schema.check("Profile", profile)
@@ -1008,7 +1008,8 @@ def test_a_test_run_goes_on_the_test_key_and_is_said_as_one(tested, tmp_path, ca
     posted = respx.post(f"{API}/codeval").respond(json={"run": "cv_2", "object": "codeval", "decision": "decline"})
     assert cli.main(["codeval", "--test", "--wait", str(tested), "--", "exit 9"]) == 0
     assert posted.calls.last.request.headers["authorization"] == "Bearer mai_sk_test_1"
-    assert "Sent falcon_calc (cv_2) as a test run." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.rstrip().endswith("Assessment submitted (cv_2) as a test run.") and cli.RECEIVED not in out
     assert codeval_service.command(tmp_path, "/r/core", None, test=True)[-1] == "--test"
 
 
@@ -1019,7 +1020,7 @@ def test_a_decline_ends_the_run_and_is_said_as_any_other_end(tested, tmp_path, c
     results = respx.post(f"{API}/codeval/cv_2/results").respond(json={"done": True})
     assert cli.main(["codeval", "--wait", str(tested), "--", "exit 9"]) == 0
     out = capsys.readouterr().out
-    assert f"Sent falcon_calc (cv_2). {cli.RECEIVED}" in out
+    assert out.rstrip().endswith(f"Assessment submitted (cv_2).\n  {cli.RECEIVED}")
     assert not results.called and "Metaphi AI declined" not in out
 
 
@@ -1757,9 +1758,10 @@ def test_after_the_profile_the_run_goes_on_in_the_background_and_a_rerun_says_wh
     assert cli.main(["codeval", str(tested), "--", "make test"]) == 0
     out = capsys.readouterr().out
     assert out.rstrip().endswith(
-        "We have received your data profile. Please expect to hear back within 48 hours.\n"
+        "Sent falcon_calc's profile (cv_9).\n"
         "Measuring goes on in the background for a few hours; `kennet codeval` shows progress."
     )
+    assert cli.RECEIVED not in out, "said when the run has ended, never before"
     assert posted.call_count == 1 and not results.called, "the profile is sent here; the batches by the job"
     (argv,) = _no_service
     assert argv[-6:] == [str(tested), "--wait", "--background", str(local.home), "--", "make test"]
