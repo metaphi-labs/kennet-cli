@@ -35,6 +35,7 @@ from metaphi import (
     api,
     codebase_checks,
     codebase_env,
+    codeval_rigour,
     codeval_runs,
     codeval_stores,
     config,
@@ -1029,6 +1030,7 @@ def compute(repo: Path, key: bytes, keep: dict | None = None, at: str = "HEAD") 
         for path in wanted[sha]:
             rows[path].update(_content(body, rows[path]["ext"], rows[path]["kind"], resolves))
             rows[path].update(graph.read(path, body, rows[path]))
+            rows[path].update(codeval_rigour.read(path, body, rows[path]))
             if tokens is not None:
                 rows[path]["tokens"] = tokens
             low = os.path.basename(path).lower()
@@ -1077,7 +1079,7 @@ def compute(repo: Path, key: bytes, keep: dict | None = None, at: str = "HEAD") 
             "pack_bytes": int(pack[1]) * 1024 if pack else 0,
         },
         "licenses": sorted(licenses),
-        "env": _env(env),
+        "env": {**_env(env), "checks": codeval_rigour.checks(blobs, read)},
         "agents": _agents(set(tree)),
         "deps": deps,
         "private_deps": private,
