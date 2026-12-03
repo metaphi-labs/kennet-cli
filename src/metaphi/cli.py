@@ -502,8 +502,8 @@ def _batch_line(name: str, nxt: dict[str, Any]) -> str:
 RECEIVED = "We have received your data profile. Please expect to hear back within 48 hours."
 
 
-def _received(a: argparse.Namespace) -> str:
-    return " as a test run." if a.test else ". " + RECEIVED
+def _test_run(a: argparse.Namespace) -> str:
+    return " as a test run." if a.test else "."
 
 
 IN_USE = frozenset(["key_mismatch", "profile_mismatch", "superseded", "batch_answered"])
@@ -764,14 +764,14 @@ def _codeval_one(
             return
         run = got["run"]
         row = {"name": local.name, "run": run, "sent": str(local.home / "sent")}
-        codeval_runs.keep_status(local.home, state="measuring", run=run, error=None)
+        codeval_runs.keep_status(local.home, state="measuring", run=run, error=None, name=local.name, test=bool(a.test))
         if isinstance(got.get("next"), dict) and not a.wait:
             held.close()  # the job takes the lock itself
             codeval_service.start(local.home, given, local.name, a.run_command, say, a.test)
-            say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run})" + _received(a))
             if _live_view(a, stream):
                 watching.append(local.home)
             else:
+                say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name}'s profile ({run})" + _test_run(a))
                 say("Measuring goes on in the background for a few hours; `kennet codeval` shows progress.")
             out.append({**row, "state": "measuring", "log": str(codeval_service.log(local.home))})
             return
@@ -799,9 +799,14 @@ def _codeval_one(
             raise errors.APIError(
                 "the service answered with neither instructions nor done", code="unavailable", retryable=True
             )
-        say(palette.paint("\u2713", "ok", stream) + f" Sent {local.name} ({run})" + _received(a))
         state = "done" if got.get("done") or got.get("decision") == "decline" else "sent"
     codeval_runs.keep_status(local.home, state=state, last=f"{state} at {_clock()}")
+    if got is not None and _live_view(a, stream):
+        watching.append(local.home)  # the view draws the end
+    elif got is not None:
+        say(palette.paint("\u2713", "ok", stream) + f" Assessment submitted ({run})" + _test_run(a))
+        if not a.test:
+            say("  " + RECEIVED)
     out.append({**row, "state": state})
     (local.home / codeval_runs.JOB).unlink(missing_ok=True)
     codeval_service.remove(local.home, own=bool(a.background))
