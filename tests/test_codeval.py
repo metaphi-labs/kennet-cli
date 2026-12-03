@@ -1902,28 +1902,14 @@ def _mainframe_repo(tmp_path, **files: str):
     return r
 
 
-def test_a_mainframe_codebase_says_its_batch_and_online_work(tmp_path):
-    jobs = _mainframe_repo(tmp_path, **{"jcl/RUNLEDG": "//RUNLEDG  JOB (ACCT),'LEDGER'\n//STEP1 EXEC PGM=LEDGER\n"})
-    assert codeval.mainframe(jobs) == {"batch": True, "online": False}
-    git(jobs, "rm", "-rq", "jcl")
-    (jobs / "src/MENU.cbl").write_text("           EXEC CICS SEND MAP('MENU') END-EXEC.\n")
-    git(jobs, "add", ".")
-    git(jobs, "commit", "-qm", "online")
-    assert codeval.mainframe(jobs) == {"batch": False, "online": True}
-    git(jobs, "rm", "-rq", "src")
-    (jobs / "calc.py").write_text("x = 1\n")
-    git(jobs, "add", ".")
-    git(jobs, "commit", "-qm", "no cobol")
-    assert codeval.mainframe(jobs) is None
-
-
-@respx.mock
-def test_a_cobol_codebase_with_neither_jcl_nor_cics_is_not_eligible_and_sends_nothing(tmp_path, capsys):
+def test_a_cobol_codebase_is_one_with_cobol_source(tmp_path):
     r = _mainframe_repo(tmp_path)
-    _signed_in()
-    posted = respx.post(f"{API}/codeval").respond(json={"run": "cv_1", "object": "codeval", "decision": "decline"})
-    assert cli.main(["codeval", "--wait", str(r), "--harwell", "--", "true"]) == 0
-    assert "No JCL found. Codebase not eligible." in capsys.readouterr().out and not posted.called
+    assert codeval.mainframe(r)
+    git(r, "rm", "-rq", "src")
+    (r / "calc.py").write_text("x = 1\n")
+    git(r, "add", ".")
+    git(r, "commit", "-qm", "no cobol")
+    assert not codeval.mainframe(r)
 
 
 @respx.mock

@@ -696,18 +696,11 @@ def _live_view(a: argparse.Namespace, stream: IO[str]) -> bool:
     return not a.json and stream.isatty() and os.environ.get("TERM") != "dumb"
 
 
-def _mainframe(a: argparse.Namespace, local: Any, say: Callable[[str], None]) -> str | None:
-    """A COBOL codebase runs on Harwell, on the owner's yes: why it is not sent (`not_eligible`, `not_approved`), or
-    None to go on."""
+def _mainframe(a: argparse.Namespace, local: Any) -> str | None:
+    """A COBOL codebase runs on Harwell, on the owner's yes: `not_approved` on a no, or None to go on."""
     from metaphi import codeval
 
-    held = codeval.mainframe(local.path)
-    if held is None:
-        return None
-    if not (held["batch"] or held["online"]):
-        say(codeval.NO_JCL)
-        return "not_eligible"
-    if a.harwell:
+    if a.harwell or not codeval.mainframe(local.path):
         return None
     if a.json or not _interactive():
         raise errors.MetaphiError(codeval.HARWELL_ASK, code="harwell_consent", next_step=_codeval_line(a, "--harwell"))
@@ -786,7 +779,7 @@ def _codeval_one(
                     else:
                         got = _codeval_state(kept["run"], state)
         if got is None:
-            if (held_back := _mainframe(a, local, say)) is not None:
+            if (held_back := _mainframe(a, local)) is not None:
                 out.append({"name": local.name, "state": held_back})
                 return
             say(f"Reading {local.name}…")
