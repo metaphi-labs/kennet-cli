@@ -14,7 +14,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from metaphi import config
+from metaphi import config, session
 from metaphi.errors import MetaphiError
 
 CLIENT_ID = "metaphi-cli"
@@ -162,22 +162,11 @@ def _pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
-def _keep(body: dict[str, Any], token: str) -> None:
+def _keep(body: dict[str, Any]) -> None:
     cfg = config.load()
-    for name in (
-        "test_api_key",
-        "org",
-        "org_name",
-        "scopes",
-        "no_api_key",
-        "no_api_key_code",
-        "no_api_key_org",
-        "no_codeval",
-        "invitation",
-        "step_up",
-    ):
+    for name in ("test_api_key", "org", "org_name", "scopes", "no_api_key", "no_api_key_code", "no_codeval", "step_up"):
         cfg.pop(name, None)
-    cfg.update({"token": token, "email": body.get("email")})
+    cfg["email"] = body.get("email")
     if all(str(body.get(k) or "").startswith(config.KEY_PREFIX) for k in ("api_key", "test_api_key")):
         cfg.update({"api_key": body["api_key"], "test_api_key": body["test_api_key"], "api_key_from": "login"})
         if isinstance(body.get("org"), str) and body["org"]:
@@ -188,48 +177,83 @@ def _keep(body: dict[str, Any], token: str) -> None:
             cfg["scopes"] = [x for x in body["scopes"] if isinstance(x, str)]
         if isinstance(body.get("no_codeval"), str) and body["no_codeval"]:
             cfg["no_codeval"] = body["no_codeval"]  # the step that opens CodeVal to the org, as accounts said it
-    else:
-        if cfg.get("api_key_from") == "login":
-            cfg.pop("api_key", None)
-            cfg.pop("api_key_from", None)
-        if isinstance(body.get("org"), str) and body["org"]:
-            cfg["no_api_key_org"] = body["org"]
+    elif cfg.get("api_key_from") == "login":
+        cfg.pop("api_key", None)
+        cfg.pop("api_key_from", None)
     cfg.update({k: body[k] for k in ("no_api_key", "no_api_key_code") if isinstance(body.get(k), str) and body[k]})
-    if (invitation := invited(body)) is not None:
-        cfg["invitation"] = invitation
     config.save(cfg)
 
 
-def invited(body: dict[str, Any]) -> dict[str, Any] | None:
-    held = body.get("invitation")
+def invited(held: Any) -> dict[str, Any] | None:
+    """An open invitation as accounts lists it (`GET /keys/invitations`), or None for anything else."""
     if not (isinstance(held, dict) and isinstance(held.get("org"), str) and held["org"]):
         return None
     return {k: held.get(k) for k in ("id", "org", "org_name", "role", "expires") if held.get(k) is not None}
 
 
-def pickup() -> dict[str, Any] | None:
-    token = config.load().get("token")
-    if not token:
+def token() -> str | None:
+    """The access token to send now, or None with nobody signed in. One within `session.REFRESH_WINDOW_S` of its end
+    is refreshed first, and the refresh token rotates with it; one accounts calls dead (`invalid_grant`) ends the
+    sign-in here. Two processes refreshing at once each get a pair: accounts takes a refresh token again within its
+    reuse window (RFC 9700 4.14.2)."""
+    held = session.held()
+    if held is None:
         return None
-    return _keys(token, fresh=False)
-
-
-def _keys(token: str, fresh: bool = True) -> Any:
+    end = held.get("expires_at")
+    if not held.get("refresh_token") or end is None or end - time.time() > session.REFRESH_WINDOW_S:
+        return str(held["access_token"])
     with _http() as h:
-        r = h.post("/keys/cli", headers={"authorization": f"Bearer {token}"})
+        r = h.post(
+            "/oauth/token",
+            data={"grant_type": "refresh_token", "refresh_token": held["refresh_token"], "client_id": CLIENT_ID},
+        )
+    body = _json(r)
+    if r.status_code == 200 and isinstance(body.get("access_token"), str):
+        session.keep(body)
+        return body["access_token"]
+    if body.get("error") == "invalid_grant":
+        session.forget()
+        return None
+    raise _refused(r)
+
+
+def pickup() -> dict[str, Any] | None:
+    if not session.signed_in():
+        return None
+    return _keys(fresh=False)
+
+
+def _keys(fresh: bool = True) -> Any:
+    held = token()
+    if held is None:
+        if not fresh:
+            return None
+        raise need("not signed in; run `kennet login`", "not_signed_in", "kennet login")
+    with _http() as h:
+        r = h.post("/keys/cli", headers={"authorization": f"Bearer {held}"})
     if r.status_code in (401, 403):
         if not fresh:
             return None
         raise need(
-            "the sign-in server did not take the token it handed; run `kennet login` again",
+            "the sign-in server did not take the session it opened; run `kennet login` again",
             "login_refused",
             "kennet login",
         )
     if r.status_code != 200:
         raise _refused(r)
     body = _json(r)
-    _keep(body, token)
+    _keep(body)
     return body
+
+
+def _opened(answer: dict[str, Any]) -> dict[str, Any]:
+    """The session a token endpoint opened, kept; then the organization's keys: those the device grant handed beside
+    it, else asked for."""
+    session.keep(answer)
+    if "email" not in answer:
+        return _keys()
+    _keep(answer)
+    return answer
 
 
 def headless() -> bool:
@@ -292,7 +316,7 @@ def device_poll(started: dict[str, Any], wait_s: float | None = None, now: bool 
             )
         got = _json(r)
         if r.status_code == 200 and isinstance(got.get("access_token"), str):
-            return _keys(got["access_token"])
+            return _opened(got)
         error = got.get("error")
         if error == "authorization_pending":
             continue
@@ -412,36 +436,45 @@ def login(
             "login_refused",
             "kennet login",
         )
-    return _keys(body["access_token"])
+    return _opened(body)
 
 
 def logout() -> None:
-    cfg = config.load()
-    token = cfg.pop("token", None)
-    for name in (
-        "email",
-        "api_key",
-        "api_key_from",
-        "test_api_key",
-        "org",
-        "no_api_key",
-        "no_api_key_code",
-        "no_api_key_org",
-        "invitation",
-        "step_up",
-    ):
-        cfg.pop(name, None)
-    config.save(cfg)
-    if token:
-        with _http() as h:
-            h.post("/logout", headers={"authorization": f"Bearer {token}"})
+    """Sign out here and on the server: the refresh token is revoked (RFC 7009), which ends the session and takes back
+    the keys its sign-in handed this machine. The local forget happens whatever the server answers."""
+    try:
+        held = session.held()
+    except session.Unreadable:
+        held = None
+    try:
+        if held and held.get("refresh_token"):
+            with _http() as h:
+                h.post(
+                    "/oauth/revoke",
+                    data={"token": held["refresh_token"], "token_type_hint": "refresh_token", "client_id": CLIENT_ID},
+                )
+    finally:
+        session.forget()
+        cfg = config.load()
+        for name in (
+            "email",
+            "api_key",
+            "api_key_from",
+            "test_api_key",
+            "org",
+            "no_api_key",
+            "no_api_key_code",
+            "step_up",
+        ):
+            cfg.pop(name, None)
+        config.save(cfg)
 
 
 def _person() -> dict[str, str]:
-    token = config.load().get("token")
-    if not token:
+    held = token()
+    if not held:
         raise need("not signed in; run `kennet login`", "not_signed_in", "kennet login")
-    return {"authorization": f"Bearer {token}"}
+    return {"authorization": f"Bearer {held}"}
 
 
 def call(method: str, path: str, **kw: Any) -> Any:
@@ -473,12 +506,7 @@ def orgs() -> list[dict[str, Any]]:
 
 
 def mnda(sign: bool = False) -> dict[str, Any]:
-    every = orgs()
-    if not every:
-        raise need(
-            "you are in no organization; make one, then ask again", "no_organization", "kennet org create <name>"
-        )
-    org = every[0]["id"]
+    org = orgs()[0]["id"]
     got = call("GET", f"/keys/orgs/{org}/mnda")
     if sign and got.get("status") == "none":
         got = call("POST", f"/keys/orgs/{org}/mnda")
@@ -505,7 +533,7 @@ def expired(invitation: dict[str, Any], now: float | None = None) -> bool:
 
 def invitations() -> list[dict[str, Any]]:
     got = call("GET", "/keys/invitations")
-    held = [invited({"invitation": {"org_name": i.get("name"), **i}}) for i in got if isinstance(i, dict)]
+    held = [invited({"org_name": i.get("name"), **i}) for i in got if isinstance(i, dict)]
     return [i for i in held if i is not None and not expired(i)]
 
 
@@ -673,31 +701,14 @@ def buy(
     raise Error("the checkout was not paid in time; run `kennet credits` to see the balance")
 
 
-def no_key(cfg: dict[str, Any], again: bool = True, fresh: dict[str, Any] | None = None) -> Error:
+def no_key(cfg: dict[str, Any], again: bool = True) -> Error:
     why = str(cfg.get("no_api_key") or "your organization has no key for this machine yet").rstrip(".")
     reason = cfg.get("no_api_key_code")
-    cached = invited(cfg)
-    invitation = fresh if fresh is not None else (cached if cached and not expired(cached) else None)
-    if invitation is not None and reason in (None, "no_organization", "invitation_pending"):
-        org = invitation["org"]
-        if reason != "invitation_pending" or fresh is not None and cached and cached.get("org") != org:
-            why = f"{invitation.get('org_name') or org} has invited you to join it"
-        step = f"kennet org join {org}" if fresh is not None else ("kennet login" if again else None)
-        e = need(f"no key: {why}", "no_api_key", step)
-        e.context = {"reason": "invitation_pending", "invitation": invitation}
-        return e
-    if reason == "removed":
-        org = cfg.get("no_api_key_org") or cfg.get("org") or "your organization"
-        e = need(f"no key: {why}", "no_api_key", None)
-        e.advice = f"ask an owner of {org} to add you back"
-        e.context = {"reason": reason}
-        return e
-    step = {"no_organization": "kennet org create <name>"}.get(reason, "kennet login" if again else None)
     e = need(
         f"no key: {why}. Signed in as {cfg.get('email')}; `kennet login` saves the keys once "
         "that changes, or set METAPHI_API_KEY",
         "no_api_key",
-        step,
+        "kennet login" if again else None,
     )
     e.context = {"reason": reason}
     return e

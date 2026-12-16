@@ -61,7 +61,31 @@ def test_login_is_the_code_flow_with_pkce_back_to_this_machine(home, browser):
     assert challenge == asked["code_challenge"] and len(body["code_verifier"]) >= 43
     assert keys.calls[0].request.headers["authorization"] == "Bearer tok"
     assert browser.sent_on == [f"{A}/authorize?signed_in=1"]
-    assert config.load()["token"] == "tok" and oct(config.path().stat().st_mode)[-3:] == "600"
+    assert config.load()["session"]["access_token"] == "tok" and oct(config.path().stat().st_mode)[-3:] == "600"
+
+
+@respx.mock
+def test_the_session_refreshes_as_it_ends_and_a_dead_refresh_token_signs_out():
+    import time
+
+    config.save({"session": {"access_token": "old", "refresh_token": "r1", "expires_at": time.time() + 30}})
+    token = respx.post(f"{A}/oauth/token").respond(
+        json={"access_token": "new", "refresh_token": "r2", "expires_in": 3600, "token_type": "Bearer"}
+    )
+    orgs = respx.get(f"{A}/keys/orgs").respond(json=[{"id": "acme", "role": "owner"}])
+    assert accounts.orgs() == [{"id": "acme", "role": "owner"}]
+    sent = dict(parse_qsl(token.calls[0].request.content.decode()))
+    assert sent == {"grant_type": "refresh_token", "refresh_token": "r1", "client_id": "metaphi-cli"}
+    assert orgs.calls[0].request.headers["authorization"] == "Bearer new"
+    kept = config.load()["session"]
+    assert (kept["access_token"], kept["refresh_token"]) == ("new", "r2") and kept["expires_at"] > time.time() + 3000
+    accounts.orgs()  # an hour left: sent as it is
+    assert token.call_count == 1 and orgs.calls[1].request.headers["authorization"] == "Bearer new"
+    config.save({"session": {**kept, "expires_at": time.time()}})
+    token.respond(400, json={"error": "invalid_grant", "error_description": "refresh token already used"})
+    with pytest.raises(accounts.Error) as e:
+        accounts.orgs()
+    assert e.value.code == "not_signed_in" and "session" not in config.load()
 
 
 @respx.mock
@@ -92,7 +116,7 @@ def test_without_a_display_login_is_the_device_flow(monkeypatch):
     assert dict(parse_qsl(start.calls[0].request.content.decode())) == {"client_id": "metaphi-cli"}
     body = dict(parse_qsl(token.calls[0].request.content.decode()))
     assert body == {"grant_type": accounts.DEVICE_GRANT, "device_code": "dev", "client_id": "metaphi-cli"}
-    assert "ABCD-EFGH" in said[0] and slept == [2.0, 2.0, 7.0] and config.load()["token"] == "tok"
+    assert "ABCD-EFGH" in said[0] and slept == [2.0, 2.0, 7.0] and config.load()["session"]["access_token"] == "tok"
 
 
 @respx.mock
@@ -147,7 +171,7 @@ def test_a_sign_in_not_finished_in_time_says_run_it_again(browser):
 
 @respx.mock
 def test_after_a_step_up_refusal_the_browser_signs_in_again(browser):
-    config.save({"token": "old", "step_up": True})
+    config.save({"session": {"access_token": "old"}, "step_up": True})
     _accounts()
     accounts.login(say=lambda s: None)
     assert browser.asked["max_age"] == str(accounts.STEP_UP_MAX_AGE_S) and "step_up" not in config.load()
@@ -163,7 +187,11 @@ def _login(monkeypatch, browser, **handed) -> int:
 def test_login_saves_the_live_key_and_the_test_key_it_is_handed(monkeypatch, capsys, browser):
     assert _login(monkeypatch, browser, org="acme", api_key="mai_sk_live", test_api_key="mai_sk_test_t") == 0
     cfg = config.load()
-    assert (cfg["token"], cfg["api_key"], cfg["test_api_key"]) == ("tok", "mai_sk_live", "mai_sk_test_t")
+    assert (cfg["session"]["access_token"], cfg["api_key"], cfg["test_api_key"]) == (
+        "tok",
+        "mai_sk_live",
+        "mai_sk_test_t",
+    )
     out = capsys.readouterr().out
     assert "Ready for acme" in out and "Next: kennet twin <file>" in out
     assert "console" not in out and "mai_sk_" not in out
@@ -182,7 +210,7 @@ def test_login_with_no_key_handed_over_says_why_and_still_signs_in(monkeypatch, 
     assert out.splitlines()[-1] == "`kennet login` saves the keys once that changes, with no second sign-in."
     assert "Next:" not in out + got.err and "(code: no_api_key)" in got.err
     cfg = config.load()
-    assert cfg["token"] == "tok" and cfg["api_key"] == "mai_sk_mine" and "test_api_key" not in cfg
+    assert cfg["session"]["access_token"] == "tok" and cfg["api_key"] == "mai_sk_mine" and "test_api_key" not in cfg
 
 
 @respx.mock
@@ -194,7 +222,7 @@ def test_a_login_handed_no_key_drops_only_the_key_a_login_handed(monkeypatch, ca
     )
     capsys.readouterr()
     cfg = config.load()
-    assert cfg["token"] == "tok" and not {"api_key", "api_key_from", "test_api_key", "org"} & set(cfg)
+    assert cfg["session"]["access_token"] == "tok" and not {"api_key", "api_key_from", "test_api_key", "org"} & set(cfg)
 
 
 @respx.mock
@@ -213,7 +241,7 @@ def test_login_away_from_a_terminal_signs_in_within_a_tool_call(monkeypatch, cap
 
 @respx.mock
 def test_a_new_organization_that_can_profile_at_once_saves_its_keys_and_points_at_the_profile(capsys):
-    config.save({"token": "tok", "email": "alice@example.test"})
+    config.save({"session": {"access_token": "tok"}, "email": "alice@example.test"})
     respx.post(f"{A}/keys/orgs").respond(
         json={
             "id": "acme",
@@ -245,7 +273,7 @@ def test_a_new_organization_that_can_profile_at_once_saves_its_keys_and_points_a
 
 @respx.mock
 def test_mnda_says_where_it_stands_and_sign_makes_one_only_when_there_is_none(monkeypatch, capsys):
-    config.save({"token": "tok", "email": "alice@example.test", "org": "acme"})
+    config.save({"session": {"access_token": "tok"}, "email": "alice@example.test", "org": "acme"})
     respx.get(f"{A}/keys/orgs").respond(json=[{"id": "acme", "role": "member", "grants": []}])
     at = respx.get(f"{A}/keys/orgs/acme/mnda").respond(
         json={"status": "none", "signed_at": None, "url": None, "version": "2026-08"}
@@ -272,15 +300,6 @@ def test_mnda_says_where_it_stands_and_sign_makes_one_only_when_there_is_none(mo
     assert made.call_count == 1 and "is signed (2026-11-09)" in capsys.readouterr().out
 
 
-@respx.mock
-def test_mnda_for_a_person_in_no_organization_names_org_create(capsys):
-    config.save({"token": "tok", "email": "alice@example.test"})
-    respx.get(f"{A}/keys/orgs").respond(json=[])
-    assert cli.main(["mnda", "--json"]) == cli.AUTH
-    got = json.loads(capsys.readouterr().out)["error"]
-    assert got["code"] == "no_organization" and got["next_step"] == "kennet org create <name>"
-
-
 def test_the_partner_guide_names_only_commands_and_flags_the_parser_takes(capsys):
     assert cli.main(["skill", "show", "partner"]) == 0
     guide = capsys.readouterr().out
@@ -298,7 +317,7 @@ def test_whoami_asks_the_server_and_says_the_org_the_balance_and_the_key(monkeyp
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "not_signed_in"
     config.save(
         {
-            "token": "tok",
+            "session": {"access_token": "tok"},
             "email": "alice@example.test",
             "org": "acme",
             "api_key": "mai_sk_live_abcd",
@@ -348,7 +367,9 @@ def test_whoami_asks_the_server_and_says_the_org_the_balance_and_the_key(monkeyp
 
 @respx.mock
 def test_whoami_tells_every_member_what_they_may_spend_and_only_readers_the_balance(capsys):
-    config.save({"token": "tok", "email": "m@acme.test", "org": "acme", "api_key": "mai_sk_live_abcd"})
+    config.save(
+        {"session": {"access_token": "tok"}, "email": "m@acme.test", "org": "acme", "api_key": "mai_sk_live_abcd"}
+    )
     respx.get(f"{API}/twins").respond(json={"object": "list", "data": []})
     respx.get(f"{A}/keys/orgs").respond(json=[{"id": "acme", "role": "member", "grants": ["twin"]}])
     respx.get(f"{A}/credits/orgs").respond(json=[])
@@ -378,7 +399,7 @@ def test_whoami_tells_every_member_what_they_may_spend_and_only_readers_the_bala
 def test_signed_in_without_a_key_is_one_refusal_everywhere_and_names_the_sign_in_that_saves_the_keys(home, capsys):
     (home / "t.json").write_text("{}")
     why = "Acme has no synthetic twinning access yet; ask Metaphi AI for it"
-    config.save({"token": "tok", "email": "alice@example.test", "org": "acme", "no_api_key": why})
+    config.save({"session": {"access_token": "tok"}, "email": "alice@example.test", "org": "acme", "no_api_key": why})
     respx.get(f"{A}/keys/orgs").respond(json=[])
     respx.get(f"{A}/credits/orgs").respond(403, json={"detail": "no"})
     respx.get(f"{A}/keys/invitations").respond(json=[])
@@ -399,11 +420,8 @@ def test_signed_in_without_a_key_is_one_refusal_everywhere_and_names_the_sign_in
 
 
 @respx.mock
-def test_a_person_in_no_organization_makes_theirs_and_is_told_it_waits_for_approval(monkeypatch, capsys, browser):
-    why = "alice@example.test is not in an organization; make yours with `kennet org create <name>`"
-    assert _login(monkeypatch, browser, no_api_key=why, no_api_key_code="no_organization") == cli.AUTH
-    got = capsys.readouterr()
-    assert got.err.endswith("Next: kennet org create <name>\n")
+def test_a_person_makes_a_team_organization_and_is_told_it_waits_for_approval(capsys, browser):
+    config.save({"session": {"access_token": "tok"}, "email": "alice@example.test"})
     waits = "Acme is made and you own it. It is waiting for Metaphi AI to approve it for Kennet."
     made = respx.post(f"{A}/keys/orgs").respond(
         json={"id": "acme", "name": "Acme", "role": "owner", "access": "pending", "message": waits}
@@ -456,7 +474,11 @@ def test_a_person_in_no_organization_makes_theirs_and_is_told_it_waits_for_appro
         "next_step": "kennet twin <file> --test",
     }
     cfg = config.load()
-    assert (cfg["token"], cfg["api_key"], cfg["test_api_key"]) == ("tok", "mai_sk_live", "mai_sk_test_t")
+    assert (cfg["session"]["access_token"], cfg["api_key"], cfg["test_api_key"]) == (
+        "tok",
+        "mai_sk_live",
+        "mai_sk_test_t",
+    )
     assert "no_api_key" not in cfg and "pending" not in cfg
     pick.respond(401, json={"detail": "sign in"})
     browser.answer = {"error": "access_denied"}
@@ -489,7 +511,7 @@ def test_a_group_command_alone_prints_its_own_help(capsys):
 def test_whoami_does_not_call_a_key_fine_that_the_twin_service_refuses(capsys):
     config.save(
         {
-            "token": "tok",
+            "session": {"access_token": "tok"},
             "email": "alice@example.test",
             "org": "acme",
             "api_key": "mai_sk_live_abcd",
@@ -512,27 +534,31 @@ def test_whoami_does_not_call_a_key_fine_that_the_twin_service_refuses(capsys):
 
 
 @respx.mock
-def test_logout_clears_the_token_and_both_keys():
+def test_logout_revokes_the_session_and_clears_both_keys():
     config.save(
         {
-            "token": "tok",
+            "session": {"access_token": "tok", "refresh_token": "ref", "store": "file"},
             "email": "alice@example.test",
             "api_key": "mai_sk_live",
             "api_key_from": "login",
             "test_api_key": "mai_sk_test_t",
-            "no_api_key_org": "acme",
         }
     )
-    out = respx.post(f"{A}/logout").respond(json={"revoked": 1})
+    out = respx.post(f"{A}/oauth/revoke").respond(200)
     assert cli.main(["logout"]) == 0
-    assert out.calls[0].request.headers["authorization"] == "Bearer tok" and config.load() == {}
+    sent = dict(parse_qsl(out.calls[0].request.content.decode()))
+    assert sent == {"token": "ref", "token_type_hint": "refresh_token", "client_id": "metaphi-cli"}
+    assert config.load() == {}
+    out.respond(503)  # the server not answering still signs out here
+    config.save({"session": {"access_token": "tok", "refresh_token": "ref"}})
+    assert cli.main(["logout"]) == 0 and config.load() == {}
 
 
 def test_bare_kennet_prints_the_help_and_the_next_step(capsys):
     assert cli.main([]) == 0
     out = capsys.readouterr().out
     assert out.startswith("usage: kennet") and out.splitlines()[-1] == "Get started: kennet login"
-    config.save({"token": "tok", "api_key": "mai_sk_live"})
+    config.save({"session": {"access_token": "tok"}, "api_key": "mai_sk_live"})
     assert cli.main([]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "Next: kennet twin <file>"
 
@@ -545,7 +571,7 @@ def test_members_is_not_a_command_of_its_own(capsys):
 
 @respx.mock
 def test_a_refusal_is_the_servers_sentence(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/credits/orgs").respond(403, json={"detail": "alice@example.test is closed; ask Metaphi AI"})
     assert cli.main(["credits"]) == 1
     assert "is closed" in capsys.readouterr().err
@@ -789,7 +815,7 @@ ORG = {"id": "acme", "name": "Acme", "role": "billing", "can_buy": True, "credit
 
 @respx.mock
 def test_credits_shows_the_balance(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/credits/orgs").respond(json=[ORG])
     assert cli.main(["credits"]) == 0
     assert capsys.readouterr().out.strip() == "acme: balance $12.50"
@@ -816,7 +842,7 @@ MONTH = {
 
 @respx.mock
 def test_spend_shows_your_month_by_model_by_device_and_by_run(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     got = respx.get(f"{A}/credits/me/spend").respond(json=MONTH)
     assert cli.main(["spend"]) == 0
     out = capsys.readouterr().out.splitlines()
@@ -833,7 +859,7 @@ def test_spend_shows_your_month_by_model_by_device_and_by_run(capsys):
 
 @respx.mock
 def test_credits_buy_opens_checkout_and_waits_until_paid(monkeypatch, capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     monkeypatch.setattr(accounts.time, "sleep", lambda s: None)
     respx.get(f"{A}/credits/orgs").respond(json=[ORG])
     made = respx.post(f"{A}/credits/orgs/acme/checkout").respond(
@@ -854,7 +880,7 @@ def test_credits_buy_opens_checkout_and_waits_until_paid(monkeypatch, capsys):
 
 @respx.mock
 def test_only_owners_and_billing_buy_and_only_through_stripe(monkeypatch, capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/credits/orgs").respond(json=[{**ORG, "role": "admin", "can_buy": False}])
     assert cli.main(["credits", "buy", "--no-browser"]) == 1
     assert "only an owner or billing member" in capsys.readouterr().err
@@ -871,7 +897,7 @@ REFUSED = httpx.Response(402, json={"error": {**OUT_OF_CREDIT, "action_url": ADD
 
 
 def _out_of_credit(monkeypatch, answers, org=None, then=None):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     monkeypatch.setattr(accounts.time, "sleep", lambda s: None)
     monkeypatch.setattr(accounts.webbrowser, "open", lambda url: True)
@@ -1189,7 +1215,7 @@ STEP_UP = {"detail": {"code": "step_up_required", "message": "confirm it's you: 
 
 @respx.mock
 def test_org_members_lists_members_owners_first_and_open_invitations(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[ACME])
     assert cli.main(["org", "members", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {
@@ -1213,7 +1239,7 @@ def test_org_members_lists_members_owners_first_and_open_invitations(capsys):
 
 @respx.mock
 def test_org_members_add_role_and_remove_call_the_member_route_with_the_bearer(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[ACME])
     put = respx.put(f"{A}/keys/orgs/acme/members/dan@acme.test").respond(
         json={"members": {**ACME["members"], "dan@acme.test": "member"}, "invited": {}}
@@ -1245,7 +1271,7 @@ def test_org_members_add_role_and_remove_call_the_member_route_with_the_bearer(c
 
 @respx.mock
 def test_org_members_add_off_domain_says_the_invitation_is_mailed_and_prints_no_link(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[ACME])
     respx.put(f"{A}/keys/orgs/acme/members/erin@gmail.test").respond(
         json={
@@ -1280,15 +1306,7 @@ def test_the_skill_names_every_error_code_the_cli_says_or_acts_on():
     codes |= set(re.findall(r'code [!=]= "([a-z_]+)"', src))
     for group in re.findall(r"code in \(([^)]*)\)", src):
         codes |= set(re.findall(r'"([a-z_]+)"', group))
-    codes |= {
-        "no_organization",
-        "awaiting_approval",
-        "no_access",
-        "service_account",
-        "no_keys_yet",
-        "invitation_pending",
-        "removed",
-    }
+    codes |= {"awaiting_approval", "no_access", "service_account", "no_keys_yet"}
     codes |= {"unknown_or_expired", "sign_in_too_old"}
     assert {
         "step_up_required",
@@ -1296,8 +1314,6 @@ def test_the_skill_names_every_error_code_the_cli_says_or_acts_on():
         "not_signed_in",
         "no_access",
         "service_account",
-        "invitation_pending",
-        "removed",
         "no_invitation",
         "network",
         "internal",
@@ -1308,7 +1324,7 @@ def test_the_skill_names_every_error_code_the_cli_says_or_acts_on():
 
 @respx.mock
 def test_server_refusals_on_members_are_one_line_errors(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[{**ACME, "role": "admin"}])
     put = respx.put(f"{A}/keys/orgs/acme/members/alice@acme.test")
     put.respond(403, json={"detail": "only an owner makes or changes an owner"})
@@ -1322,7 +1338,7 @@ def test_server_refusals_on_members_are_one_line_errors(capsys):
 
 @respx.mock
 def test_a_stale_sign_in_is_step_up_required_and_the_next_login_signs_in_afresh(monkeypatch, capsys, browser):
-    config.save({"token": "tok", "email": "alice@acme.test"})
+    config.save({"session": {"access_token": "tok"}, "email": "alice@acme.test"})
     respx.get(f"{A}/keys/orgs").respond(json=[ACME])
     respx.put(f"{A}/keys/orgs/acme/members/dan@acme.test").respond(401, json=STEP_UP)
     assert cli.main(["org", "members", "add", "dan@acme.test", "--json"]) == cli.AUTH
@@ -1339,7 +1355,7 @@ def test_a_stale_sign_in_is_step_up_required_and_the_next_login_signs_in_afresh(
 
 @respx.mock
 def test_at_a_terminal_a_stale_sign_in_offers_a_fresh_one_and_retries_once(monkeypatch, capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     monkeypatch.setattr(cli, "_interactive", lambda: True)
     monkeypatch.setattr("builtins.input", lambda prompt: "")
     signed = []
@@ -1361,47 +1377,9 @@ def test_at_a_terminal_a_stale_sign_in_offers_a_fresh_one_and_retries_once(monke
     assert cli.main(["org", "members", "add", "dan@acme.test"]) == cli.AUTH and signed == [1, 1]
 
 
-INVITED = {
-    "email": "bob@gmail.test",
-    "no_api_key_code": "invitation_pending",
-    "no_api_key": "Acme Robotics has invited you to join it as member; accept with `kennet org join acme`",
-    "invitation": {
-        "id": "inv_9",
-        "org": "acme",
-        "org_name": "Acme Robotics",
-        "role": "member",
-        "expires": 1_900_000_000,
-    },
-}
-
-
-@respx.mock
-def test_login_with_an_invitation_waiting_names_org_join_and_never_org_create(monkeypatch, capsys, browser):
-    assert _login(monkeypatch, browser, **{k: v for k, v in INVITED.items() if k != "email"}) == cli.AUTH
-    got = capsys.readouterr()
-    assert got.out.endswith("Signed in as alice@example.test.\n") and "org create" not in got.err
-    assert "has invited you to join it as member" in got.err
-    assert got.err.endswith("Next: kennet org join acme\n")
-    assert config.load()["invitation"]["org"] == "acme"
-    respx.post(f"{A}/keys/cli").respond(json=INVITED)
-    assert cli.main(["login", "--json"]) == cli.AUTH
-    seen = json.loads(capsys.readouterr().out)
-    assert (seen["error"]["code"], seen["error"]["next_step"], seen["reason"]) == (
-        "no_api_key",
-        "kennet org join acme",
-        "invitation_pending",
-    )
-    assert seen["invitation"] == INVITED["invitation"]
-    respx.post(f"{A}/keys/cli").respond(
-        json={**INVITED, "no_api_key_code": "no_organization", "no_api_key": "bob@gmail.test is not in an organization"}
-    )
-    assert cli.main(["login", "--json"]) == cli.AUTH
-    assert json.loads(capsys.readouterr().out)["error"]["next_step"] == "kennet org join acme"
-
-
 @respx.mock
 def test_org_join_accepts_the_invitation_by_bearer_then_saves_the_keys(monkeypatch, capsys):
-    config.save({"token": "tok", "email": "bob@gmail.test", "invitation": INVITED["invitation"]})
+    config.save({"session": {"access_token": "tok"}, "email": "bob@gmail.test"})
     accept = respx.post(f"{A}/keys/invitations/acme").respond(json={"org": "acme", "role": "member"})
     pick = respx.post(f"{A}/keys/cli").respond(
         json={"email": "bob@gmail.test", "org": "acme", "api_key": "mai_sk_live", "test_api_key": "mai_sk_test_t"}
@@ -1411,14 +1389,13 @@ def test_org_join_accepts_the_invitation_by_bearer_then_saves_the_keys(monkeypat
     assert out.startswith("You joined acme as member.\nSigned in as bob@gmail.test.\nReady for acme")
     assert accept.calls[0].request.headers["authorization"] == "Bearer tok" and pick.call_count == 1
     cfg = config.load()
-    assert cfg["api_key"] == "mai_sk_live" and "invitation" not in cfg
+    assert cfg["api_key"] == "mai_sk_live"
     listed = respx.get(f"{A}/keys/invitations").respond(
         json=[
             {"id": "inv_9", "org": "acme", "name": "Acme Robotics", "role": "member"},
             {"id": "inv_7", "org": "beta", "name": "Beta", "role": "admin"},
         ]
     )
-    config.save({**cfg, "invitation": {**INVITED["invitation"], "id": "inv_7"}})
     assert cli.main(["org", "join", "inv_9", "--json"]) == 0
     got = json.loads(capsys.readouterr().out)
     assert (got["keys"], got["joined"]) == (True, {"org": "acme", "role": "member"})
@@ -1450,41 +1427,18 @@ def test_org_join_accepts_the_invitation_by_bearer_then_saves_the_keys(monkeypat
         assert got["message"] == "confirm it's you: run `kennet login` again, then retry"
 
 
-REMOVED = {
-    "email": "bob@acme.test",
-    "org": "acme",
-    "no_api_key_code": "removed",
-    "no_api_key": "an owner of Acme took you out of it",
-}
-
-
-@respx.mock
-def test_a_removed_member_is_told_the_servers_sentence_and_who_can_add_them_back(monkeypatch, capsys, browser):
-    assert _login(monkeypatch, browser, **{k: v for k, v in REMOVED.items() if k != "email"}) == cli.AUTH
-    got = capsys.readouterr()
-    assert got.err == (
-        "error: no key: an owner of Acme took you out of it (code: no_api_key)\n"
-        "Next: ask an owner of acme to add you back\n"
-    )
-    assert "kennet login" not in got.out and "org create" not in got.out + got.err
-    respx.post(f"{A}/keys/cli").respond(json=REMOVED)
-    assert cli.main(["login", "--json"]) == cli.AUTH
-    seen = json.loads(capsys.readouterr().out)
-    assert (seen["error"]["next_step"], seen["reason"]) == (None, "removed")
-
-
 @respx.mock
 def test_whoami_says_why_a_saved_key_is_refused_from_reads_alone(capsys):
     config.save(
         {
-            "token": "tok",
+            "session": {"access_token": "tok"},
             "email": "bob@acme.test",
             "org": "acme",
             "api_key": "mai_sk_live_abcd",
             "test_api_key": "mai_sk_test_wxyz",
         }
     )
-    orgs = respx.get(f"{A}/keys/orgs").respond(
+    respx.get(f"{A}/keys/orgs").respond(
         json=[{"id": "acme", "name": "Acme", "role": "member", "access": "active", "grants": ["twin"]}]
     )
     respx.get(f"{A}/credits/orgs").respond(json=[])
@@ -1508,44 +1462,16 @@ def test_whoami_says_why_a_saved_key_is_refused_from_reads_alone(capsys):
         "error: this machine's key was replaced by a sign-in elsewhere; run `kennet login` "
         "(code: invalid_api_key)\nNext: kennet login\n"
     )
-    orgs.respond(json=[])
-    assert cli.main(["whoami", "--json"]) == cli.AUTH
-    error = json.loads(capsys.readouterr().out)["error"]
-    assert error["message"] == (
-        "this machine's key no longer works and you're not in an organization; run `kennet login` to see why"
-    )
-    assert error["next_step"] == "kennet login"
     invitations.respond(json=[{"org": "beta", "name": "Beta", "role": "member", "expires": 1_900_000_000}])
     assert cli.main(["whoami", "--json"]) == cli.AUTH
     seen = json.loads(capsys.readouterr().out)
-    assert seen["error"]["next_step"] == "kennet org join beta" and seen["invitation"]["org"] == "beta"
+    assert seen["error"]["code"] == "invalid_api_key" and seen["invitations"][0]["org"] == "beta"
     assert not posted.called and config.load()["api_key"] == "mai_sk_live_abcd"
 
 
 @respx.mock
-def test_whoami_with_no_key_names_an_invitation_sent_since_the_sign_in(capsys):
-    config.save(
-        {
-            "token": "tok",
-            "email": "bob@gmail.test",
-            "no_api_key_code": "no_organization",
-            "no_api_key": "bob@gmail.test is not in an organization",
-        }
-    )
-    respx.get(f"{A}/keys/orgs").respond(json=[])
-    respx.get(f"{A}/credits/orgs").respond(json=[])
-    respx.get(f"{A}/keys/invitations").respond(
-        json=[{"org": "acme", "name": "Acme Robotics", "role": "member", "expires": 1_900_000_000}]
-    )
-    assert cli.main(["whoami"]) == cli.AUTH
-    got = capsys.readouterr()
-    assert "invite: Acme Robotics has invited you to join it as member" in got.out
-    assert got.err.endswith("Next: kennet org join acme\n") and "org create" not in got.out + got.err
-
-
-@respx.mock
 def test_a_network_failure_is_one_line_retryable_and_never_a_traceback(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").mock(side_effect=httpx.ConnectTimeout("timed out"))
     assert cli.main(["org", "members", "--json"]) == cli.LATER
     got = capsys.readouterr()
@@ -1584,7 +1510,7 @@ def test_anything_unexpected_is_one_line_and_a_debug_log_never_a_traceback(monke
 
 @respx.mock
 def test_org_create_says_what_accounts_says_comes_next(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     waits = "Metaphi AI approves new organizations; you're emailed when it's done, then run `kennet login`"
     made = respx.post(f"{A}/keys/orgs").respond(
         json={"id": "acme", "name": "Acme", "role": "owner", "access": "pending", "message": waits, "next_step": None}
@@ -1609,7 +1535,9 @@ def test_org_create_says_what_accounts_says_comes_next(capsys):
 
 @respx.mock
 def test_members_commands_act_only_on_organizations_the_person_manages_and_whoami_shows_every_one(capsys):
-    config.save({"token": "tok", "email": "alice@acme.test", "org": "acme", "api_key": "mai_sk_live_abcd"})
+    config.save(
+        {"session": {"access_token": "tok"}, "email": "alice@acme.test", "org": "acme", "api_key": "mai_sk_live_abcd"}
+    )
     beta = {"id": "beta", "name": "Beta", "role": "member", "access": "active", "grants": ["twin"]}
     respx.get(f"{A}/keys/orgs").respond(json=[beta, ACME])
     assert cli.main(["org", "members", "--json"]) == 0
@@ -1628,7 +1556,7 @@ def test_members_commands_act_only_on_organizations_the_person_manages_and_whoam
 
 @respx.mock
 def test_org_join_by_id_names_the_invitation_and_another_address_is_told_to_sign_in_as_it(capsys):
-    config.save({"token": "tok", "email": "bob@gmail.test"})
+    config.save({"session": {"access_token": "tok"}, "email": "bob@gmail.test"})
     respx.get(f"{A}/keys/invitations").respond(json=[{"id": "inv_9", "org": "acme", "name": "Acme"}])
     accept = respx.post(f"{A}/keys/invitations/acme").respond(
         403,
@@ -1654,7 +1582,7 @@ GATEWAY = "<html><head><title>502 Bad Gateway</title></head><body><center>nginx<
 
 @respx.mock
 def test_a_proxys_page_is_never_the_message_and_a_gateway_error_is_worth_retrying(capsys, browser):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     orgs = respx.get(f"{A}/keys/orgs").respond(502, text=GATEWAY, headers={"retry-after": "20"})
     assert cli.main(["org", "members", "--json"]) == cli.LATER
     got = capsys.readouterr()
@@ -1695,12 +1623,12 @@ def test_a_proxys_page_is_never_the_message_and_a_gateway_error_is_worth_retryin
 
 @respx.mock
 def test_a_pickup_that_fails_is_the_error_and_never_a_fresh_sign_in(capsys, browser):
-    config.save({"token": "tok", "email": "alice@example.test"})
+    config.save({"session": {"access_token": "tok"}, "email": "alice@example.test"})
     pick = respx.post(f"{A}/keys/cli").respond(502, text=GATEWAY)
     browser.answer = {"error": "access_denied"}
     assert cli.main(["login", "--json"]) == cli.LATER
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "service_unavailable"
-    assert not browser.opened and config.load()["token"] == "tok"
+    assert not browser.opened and config.load()["session"]["access_token"] == "tok"
     pick.respond(500, json={"detail": "the database is down"})
     assert cli.main(["login", "--json"]) == cli.FAILED and not browser.opened
     assert json.loads(capsys.readouterr().out)["error"]["message"] == "the database is down"
@@ -1708,23 +1636,14 @@ def test_a_pickup_that_fails_is_the_error_and_never_a_fresh_sign_in(capsys, brow
         pick.respond(status, json={"detail": "sign in"})
         assert cli.main(["login", "--json"]) == cli.AUTH
         assert json.loads(capsys.readouterr().out)["error"]["code"] == "login_refused"
-        config.save({"token": "tok"})
+        config.save({"session": {"access_token": "tok"}})
     assert len(browser.opened) == 2
 
 
 @respx.mock
-def test_whoami_lists_the_invitations_accounts_has_now_never_the_saved_one(capsys):
-    stale = {"id": "inv_old", "org": "gone", "org_name": "Gone", "role": "member", "expires": 1_900_000_000}
-    config.save(
-        {
-            "token": "tok",
-            "email": "bob@gmail.test",
-            "no_api_key_code": "invitation_pending",
-            "no_api_key": "Gone has invited you",
-            "invitation": stale,
-        }
-    )
-    orgs = respx.get(f"{A}/keys/orgs").respond(json=[])
+def test_whoami_lists_the_invitations_accounts_has_now(capsys):
+    config.save({"session": {"access_token": "tok"}, "email": "bob@gmail.test"})
+    respx.get(f"{A}/keys/orgs").respond(json=[{"id": "bob", "role": "owner", "grants": []}])
     respx.get(f"{A}/credits/orgs").respond(json=[])
     respx.get(f"{A}/credits/me").respond(json={"available_usd": None, "bound": None, "resets": None})
     listed = respx.get(f"{A}/keys/invitations").respond(
@@ -1736,22 +1655,12 @@ def test_whoami_lists_the_invitations_accounts_has_now_never_the_saved_one(capsy
     assert cli.main(["whoami"]) == cli.AUTH
     got = capsys.readouterr()
     assert "invite: Acme has invited you to join it as member, until" in got.out and "(inv_1)" in got.out
-    assert "invite: Beta has invited you to join it as admin. (inv_2)" in got.out and "Gone" not in got.out
-    assert got.err.endswith("Next: kennet org join acme\n")
-    listed.respond(json=[])
-    assert cli.main(["whoami", "--json"]) == cli.AUTH
-    seen = json.loads(capsys.readouterr().out)
-    assert "invitations" not in seen and seen["error"]["next_step"] != "kennet org join gone"
-    listed.respond(500, json={"detail": "down"})
-    assert cli.main(["whoami", "--json"]) == cli.AUTH
-    assert json.loads(capsys.readouterr().out)["invitations"][0]["id"] == "inv_old"
-    config.save({**config.load(), "invitation": {**stale, "expires": 1_000}})
-    assert cli.main(["whoami", "--json"]) == cli.AUTH
-    assert "invitations" not in json.loads(capsys.readouterr().out)
-    config.save({**config.load(), "invitation": stale})
-    orgs.respond(json=[{"id": "acme", "role": "member", "grants": []}])
-    assert cli.main(["whoami", "--json"]) == cli.AUTH
-    assert "invitations" not in json.loads(capsys.readouterr().out)
+    assert "invite: Beta has invited you to join it as admin. (inv_2)" in got.out
+    assert got.err.endswith("Next: kennet login\n")
+    for answer in ({"json": []}, {"status_code": 500, "json": {"detail": "down"}}):
+        listed.respond(**answer)
+        assert cli.main(["whoami", "--json"]) == cli.AUTH
+        assert "invitations" not in json.loads(capsys.readouterr().out)
 
 
 def test_twin_names_a_saved_invitation_only_until_it_expires_and_sends_to_login(home, capsys):
@@ -1759,7 +1668,7 @@ def test_twin_names_a_saved_invitation_only_until_it_expires_and_sends_to_login(
     invitation = {"id": "inv_1", "org": "acme", "org_name": "Acme", "role": "member", "expires": 1_900_000_000}
     config.save(
         {
-            "token": "tok",
+            "session": {"access_token": "tok"},
             "email": "bob@gmail.test",
             "no_api_key_code": "invitation_pending",
             "no_api_key": "Acme has invited you to join it",
@@ -1806,7 +1715,7 @@ def test_the_debug_log_never_holds_a_key(monkeypatch, capsys):
 def test_a_login_handed_no_key_drops_the_saved_one_and_whoami_says_the_same_reason(monkeypatch, capsys):
     config.save(
         {
-            "token": "old",
+            "session": {"access_token": "old"},
             "email": "bob@acme.test",
             "org": "acc-test-1015",
             "api_key": "mai_sk_live_TuyE",
@@ -1814,15 +1723,15 @@ def test_a_login_handed_no_key_drops_the_saved_one_and_whoami_says_the_same_reas
             "test_api_key": "mai_sk_test_TuyF",
         }
     )
-    why = "you were removed from Acc Test 1015; ask one of its owners to add you back"
+    why = "Acc Test 1015 has no Kennet access yet; ask Metaphi AI for it"
     pick = respx.post(f"{A}/keys/cli").respond(
-        json={"email": "bob@acme.test", "org": "acc-test-1015", "no_api_key": why, "no_api_key_code": "removed"}
+        json={"email": "bob@acme.test", "org": "acc-test-1015", "no_api_key": why, "no_api_key_code": "no_access"}
     )
     assert cli.main(["login"]) == cli.AUTH and pick.call_count == 1
     capsys.readouterr()
     cfg = config.load()
     assert not {"api_key", "test_api_key", "org"} & cfg.keys()
-    assert (cfg["no_api_key_code"], cfg["no_api_key"]) == ("removed", why)
+    assert (cfg["no_api_key_code"], cfg["no_api_key"]) == ("no_access", why)
     respx.get(f"{A}/keys/orgs").respond(json=[])
     respx.get(f"{A}/credits/orgs").respond(json=[])
     respx.get(f"{A}/keys/invitations").respond(json=[])
@@ -1830,18 +1739,20 @@ def test_a_login_handed_no_key_drops_the_saved_one_and_whoami_says_the_same_reas
     posted = respx.post(url__regex=r".*").respond(500)
     assert cli.main(["whoami"]) == cli.AUTH
     got = capsys.readouterr()
-    assert "kennet login" not in got.out + got.err and "acc-test-1015" not in got.out
-    assert "key:    none" in got.out and "invalid_api_key" not in got.out
-    assert got.err == f"error: no key: {why} (code: no_api_key)\nNext: ask an owner of acc-test-1015 to add you back\n"
+    assert "acc-test-1015" not in got.out and f"key:    none ({why})" in got.out and "invalid_api_key" not in got.out
+    assert got.err == (
+        f"error: no key: {why}. Signed in as bob@acme.test; `kennet login` saves the keys once that changes, or set "
+        "METAPHI_API_KEY (code: no_api_key)\nNext: kennet login\n"
+    )
     assert cli.main(["whoami", "--json"]) == cli.AUTH
     seen = json.loads(capsys.readouterr().out)
-    assert (seen["reason"], seen["error"]["next_step"], seen["key"]) == ("removed", None, None)
+    assert (seen["reason"], seen["error"]["next_step"], seen["key"]) == ("no_access", "kennet login", None)
     assert not posted.called and not twins.called and pick.call_count == 1
 
 
 def test_the_free_test_run_used_names_the_live_run_of_the_same_file(home, monkeypatch, capsys):
     (home / "t.json").write_text("{}")
-    config.save({"token": "tok", "api_key": "mai_sk_live", "test_api_key": "mai_sk_test_t"})
+    config.save({"session": {"access_token": "tok"}, "api_key": "mai_sk_live", "test_api_key": "mai_sk_test_t"})
     used = {
         "type": "rate_limit_error",
         "code": "test_runs_used",
@@ -1892,7 +1803,7 @@ def test_the_free_test_run_used_names_the_live_run_of_the_same_file(home, monkey
 
 @respx.mock
 def test_a_plain_member_asking_for_members_is_told_who_may(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     org = {"id": "acme", "name": "Acme", "role": "member", "access": "active", "grants": ["twin"]}
     listed = respx.get(f"{A}/keys/orgs").respond(json=[org])
     assert cli.main(["org", "members"]) == cli.FAILED
@@ -1938,7 +1849,7 @@ KEYED = {
 
 @respx.mock
 def test_keys_list_shows_the_live_keys_and_never_a_secret(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[KEYED])
     assert cli.main(["keys", "list", "--json"]) == 0
     got = json.loads(capsys.readouterr().out)
@@ -1957,7 +1868,7 @@ def test_keys_list_shows_the_live_keys_and_never_a_secret(capsys):
 
 @respx.mock
 def test_a_plain_member_asking_for_keys_is_told_who_may(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(
         json=[{"id": "acme", "name": "Acme", "role": "member", "grants": ["kennet:twin"]}]
     )
@@ -1970,7 +1881,7 @@ def test_a_plain_member_asking_for_keys_is_told_who_may(capsys):
 
 @respx.mock
 def test_keys_create_prints_the_key_alone_on_stdout_once_with_a_warning(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[KEYED])
     post = respx.post(f"{A}/keys/orgs/acme").respond(
         json={**KEY, "id": "key_2", "name": "deploy", "key": "mai_sk_abcdefwxyz"}
@@ -1990,7 +1901,7 @@ def test_keys_create_prints_the_key_alone_on_stdout_once_with_a_warning(capsys):
 
 @respx.mock
 def test_keys_create_refusals_carry_a_code_and_what_clears_them(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     listed = respx.get(f"{A}/keys/orgs").respond(json=[KEYED])
     post = respx.post(f"{A}/keys/orgs/acme")
 
@@ -2018,7 +1929,7 @@ def test_keys_create_refusals_carry_a_code_and_what_clears_them(capsys):
 
 @respx.mock
 def test_keys_revoke_by_name_or_id_asks_first_and_needs_yes_away_from_a_terminal(monkeypatch, capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[KEYED])
     gone = respx.delete(f"{A}/keys/orgs/acme/key_1").respond(
         json={**KEY, "revoked": 1_800_000_200, "revoked_by": "alice@acme.test"}
@@ -2052,7 +1963,7 @@ def test_keys_revoke_by_name_or_id_asks_first_and_needs_yes_away_from_a_terminal
 
 @respx.mock
 def test_keys_create_puts_the_key_nowhere_an_agent_reads_it_unless_told(monkeypatch, capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[KEYED])
     post = respx.post(f"{A}/keys/orgs/acme").respond(json={**KEY, "id": "key_2", "name": "ci", "key": "mai_sk_s3cret"})
     assert cli.main(["keys", "create", "ci", "--json"]) == cli.FAILED
@@ -2070,7 +1981,7 @@ def test_keys_create_puts_the_key_nowhere_an_agent_reads_it_unless_told(monkeypa
 
 @respx.mock
 def test_a_key_made_is_printed_even_when_the_answer_lacks_its_other_fields(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[KEYED])
     respx.post(f"{A}/keys/orgs/acme").respond(json={"key": "mai_sk_only"})
     assert cli.main(["keys", "create", "ci"]) == 0
@@ -2080,7 +1991,7 @@ def test_a_key_made_is_printed_even_when_the_answer_lacks_its_other_fields(capsy
 
 @respx.mock
 def test_a_401_with_the_servers_own_sentence_is_said_as_it_is(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[KEYED])
     post = respx.post(f"{A}/keys/orgs/acme")
     post.respond(401, json={"detail": "confirm it's you: sign in again on the keys page (X-Id-Token)"})
@@ -2098,7 +2009,7 @@ def test_a_401_with_the_servers_own_sentence_is_said_as_it_is(capsys):
 
 @respx.mock
 def test_a_word_that_is_one_keys_id_and_anothers_name_is_ambiguous(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     shadow = {**KEY, "id": "key_7", "name": "key_1"}
     respx.get(f"{A}/keys/orgs").respond(json=[{**KEYED, "keys": [KEY, shadow]}])
     gone = respx.delete(f"{A}/keys/orgs/acme/key_7").respond(json={**shadow, "revoked": 1})
@@ -2143,7 +2054,7 @@ def test_a_login_holding_only_the_profile_scope_is_told_to_profile_and_whoami_ca
 
 @respx.mock
 def test_org_request_asks_and_lists(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[{"id": "acme", "role": "owner", "grants": []}])
     req = {
         "id": "req_1",
@@ -2164,7 +2075,7 @@ def test_org_request_asks_and_lists(capsys):
 
 @respx.mock
 def test_org_domain_prints_the_record_and_verifies(capsys):
-    config.save({"token": "tok"})
+    config.save({"session": {"access_token": "tok"}})
     respx.get(f"{A}/keys/orgs").respond(json=[{"id": "acme", "role": "owner", "grants": []}])
     respx.post(f"{A}/keys/orgs/acme/domains").respond(
         json={
