@@ -33,7 +33,7 @@ Source = "https://github.com/metaphi-labs/kennet-cli"
 Issues = "https://github.com/metaphi-labs/kennet-cli/issues"
 
 [build-system]
-requires = ["hatchling==1.32.4", "hatch-vcs==0.5.0"]
+requires = ["hatchling==1.33.0", "hatch-vcs==0.5.0"]
 build-backend = "hatchling.build"
 
 # The version is the git tag (`v0.1.65` ships 0.1.65); a release workflow names it from the tag it runs on.
