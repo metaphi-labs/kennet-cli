@@ -14,7 +14,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from metaphi import config, session
+from metaphi import config
 from metaphi.errors import MetaphiError
 
 CLIENT_ID = "metaphi-cli"
@@ -163,7 +163,11 @@ def _pkce() -> tuple[str, str]:
 
 
 def _keep(body: dict[str, Any]) -> None:
-    cfg = config.load()
+    with config.edit() as cfg:
+        _kept(cfg, body)
+
+
+def _kept(cfg: dict[str, Any], body: dict[str, Any]) -> None:
     for name in ("test_api_key", "org", "org_name", "scopes", "no_api_key", "no_api_key_code", "no_codeval", "step_up"):
         cfg.pop(name, None)
     cfg["email"] = body.get("email")
@@ -181,7 +185,6 @@ def _keep(body: dict[str, Any]) -> None:
         cfg.pop("api_key", None)
         cfg.pop("api_key_from", None)
     cfg.update({k: body[k] for k in ("no_api_key", "no_api_key_code") if isinstance(body.get(k), str) and body[k]})
-    config.save(cfg)
 
 
 def invited(held: Any) -> dict[str, Any] | None:
@@ -191,34 +194,57 @@ def invited(held: Any) -> dict[str, Any] | None:
     return {k: held.get(k) for k in ("id", "org", "org_name", "role", "expires") if held.get(k) is not None}
 
 
+REFRESH_WINDOW_S = 60.0  # an access token this close to its end is refreshed before it is sent
+REUSE_GRACE_S = 60.0  # accounts takes a refresh token again this long after its first use (RFC 9700 4.14.2)
+SESSION = ("access_token", "refresh_token", "expires_at")
+
+
+def _session(cfg: dict[str, Any], answer: dict[str, Any]) -> None:
+    left = answer.get("expires_in")
+    cfg.update(
+        access_token=answer.get("access_token"),
+        refresh_token=answer.get("refresh_token"),
+        expires_at=time.time() + float(left) if left else None,
+    )
+
+
+def _due(cfg: dict[str, Any]) -> bool:
+    end = cfg.get("expires_at")
+    return bool(cfg.get("refresh_token")) and end is not None and end - time.time() <= REFRESH_WINDOW_S
+
+
 def token() -> str | None:
-    """The access token to send now, or None with nobody signed in. One within `session.REFRESH_WINDOW_S` of its end
-    is refreshed first, and the refresh token rotates with it; one accounts calls dead (`invalid_grant`) ends the
-    sign-in here. Two processes refreshing at once each get a pair: accounts takes a refresh token again within its
-    reuse window (RFC 9700 4.14.2)."""
-    held = session.held()
-    if held is None:
-        return None
-    end = held.get("expires_at")
-    if not held.get("refresh_token") or end is None or end - time.time() > session.REFRESH_WINDOW_S:
-        return str(held["access_token"])
-    with _http() as h:
-        r = h.post(
-            "/oauth/token",
-            data={"grant_type": "refresh_token", "refresh_token": held["refresh_token"], "client_id": CLIENT_ID},
-        )
-    body = _json(r)
-    if r.status_code == 200 and isinstance(body.get("access_token"), str):
-        session.keep(body)
-        return body["access_token"]
-    if body.get("error") == "invalid_grant":
-        session.forget()
-        return None
+    """The access token to send now, or None with nobody signed in. One within `REFRESH_WINDOW_S` of its end is
+    refreshed first, under the configuration's lock, so one process refreshes and the others read what it kept. An
+    answer lost on the way is asked for once more with the same refresh token, inside accounts' reuse window; a
+    refresh token accounts calls dead (`invalid_grant`) ends the sign-in here."""
+    if not _due(cfg := config.load()):
+        return cfg.get("access_token") or None
+    with config.edit() as cfg:
+        if not _due(cfg):
+            return cfg.get("access_token") or None
+        asked, grant = time.monotonic(), {"grant_type": "refresh_token", "refresh_token": cfg["refresh_token"]}
+        with _http() as h:
+            for again in (False, True):
+                try:
+                    r = h.post("/oauth/token", data={**grant, "client_id": CLIENT_ID})
+                    break
+                except httpx.TransportError:
+                    if again or time.monotonic() - asked > REUSE_GRACE_S - 10:
+                        raise
+        body = _json(r)
+        if r.status_code == 200 and isinstance(body.get("access_token"), str):
+            _session(cfg, body)
+            return body["access_token"]
+        if body.get("error") == "invalid_grant":
+            for k in SESSION:
+                cfg.pop(k, None)
+            return None
     raise _refused(r)
 
 
 def pickup() -> dict[str, Any] | None:
-    if not session.signed_in():
+    if not config.load().get("access_token"):
         return None
     return _keys(fresh=False)
 
@@ -246,14 +272,29 @@ def _keys(fresh: bool = True) -> Any:
     return body
 
 
+def _ended(cfg: dict[str, Any]) -> None:
+    """End on the server whatever sign-in `cfg` holds, best effort: a session's refresh token revoked (RFC 7009), a
+    bearer from before sessions signed out at `/logout`. Either takes back the keys it handed this machine."""
+    with contextlib.suppress(httpx.HTTPError), _http() as h:
+        if cfg.get("refresh_token"):
+            h.post(
+                "/oauth/revoke",
+                data={"token": cfg["refresh_token"], "token_type_hint": "refresh_token", "client_id": CLIENT_ID},
+            )
+        elif cfg.get("access_token"):
+            h.post("/logout", headers={"authorization": f"Bearer {cfg['access_token']}"})
+        if cfg.get("token"):  # the long-lived bearer a kennet before 0.1.76 kept
+            h.post("/logout", headers={"authorization": f"Bearer {cfg['token']}"})
+
+
 def _opened(answer: dict[str, Any]) -> dict[str, Any]:
-    """The session a token endpoint opened, kept; then the organization's keys: those the device grant handed beside
-    it, else asked for."""
-    session.keep(answer)
-    if "email" not in answer:
-        return _keys()
-    _keep(answer)
-    return answer
+    """The session a token endpoint opened: the one held before ends first (its keys with it), then this one is kept,
+    and the organization's keys are asked for on it."""
+    with config.edit() as cfg:
+        _ended(cfg)
+        cfg.pop("token", None)
+        _session(cfg, answer)
+    return _keys()
 
 
 def headless() -> bool:
@@ -363,7 +404,8 @@ def pending_login(wait_s: float = 10.0, then: str | None = None) -> tuple[dict[s
     if started is not None:
         if then and started.get("then") != then:
             started = {**started, "then": then}
-            config.save({**config.load(), PENDING: started})
+            with config.edit() as cfg:
+                cfg[PENDING] = started
         try:
             got = device_poll(started, wait_s, now=True)
         except Error as e:
@@ -376,14 +418,14 @@ def pending_login(wait_s: float = 10.0, then: str | None = None) -> tuple[dict[s
             _forget_pending()
             return got, started
     started = {**device_start(), **({"then": then} if then else {})}
-    config.save({**config.load(), PENDING: started})
+    with config.edit() as cfg:
+        cfg[PENDING] = started
     return None, started
 
 
 def _forget_pending() -> None:
-    cfg = config.load()
-    if cfg.pop(PENDING, None) is not None:
-        config.save(cfg)
+    with config.edit() as cfg:
+        cfg.pop(PENDING, None)
 
 
 def login(
@@ -440,34 +482,24 @@ def login(
 
 
 def logout() -> None:
-    """Sign out here and on the server: the refresh token is revoked (RFC 7009), which ends the session and takes back
-    the keys its sign-in handed this machine. The local forget happens whatever the server answers."""
-    try:
-        held = session.held()
-    except session.Unreadable:
-        held = None
-    try:
-        if held and held.get("refresh_token"):
-            with _http() as h:
-                h.post(
-                    "/oauth/revoke",
-                    data={"token": held["refresh_token"], "token_type_hint": "refresh_token", "client_id": CLIENT_ID},
-                )
-    finally:
-        session.forget()
-        cfg = config.load()
-        for name in (
-            "email",
-            "api_key",
-            "api_key_from",
-            "test_api_key",
-            "org",
-            "no_api_key",
-            "no_api_key_code",
-            "step_up",
-        ):
-            cfg.pop(name, None)
-        config.save(cfg)
+    """Sign out here and on the server (`_ended`). The local forget happens whatever the server answers."""
+    with config.edit() as cfg:
+        try:
+            _ended(cfg)
+        finally:
+            for name in (
+                *SESSION,
+                "token",
+                "email",
+                "api_key",
+                "api_key_from",
+                "test_api_key",
+                "org",
+                "no_api_key",
+                "no_api_key_code",
+                "step_up",
+            ):
+                cfg.pop(name, None)
 
 
 def _person() -> dict[str, str]:
@@ -481,9 +513,8 @@ def call(method: str, path: str, **kw: Any) -> Any:
     with _http() as h:
         r = h.request(method, path, headers=_person(), **kw)
     if r.status_code == 401 and _code(r) == "step_up_required":
-        cfg = config.load()
-        cfg["step_up"] = True
-        config.save(cfg)
+        with config.edit() as cfg:
+            cfg["step_up"] = True
         raise need(_said(r), "step_up_required", "kennet login")
     if r.status_code == 401:
         try:
@@ -505,8 +536,16 @@ def orgs() -> list[dict[str, Any]]:
     return call("GET", "/keys/orgs")
 
 
+def first_org() -> str:
+    """The first organization the person belongs to; every person holds their own."""
+    every = orgs()
+    if not every:
+        raise Error("accounts lists no organization of yours; run `kennet login`", code="no_access")
+    return every[0]["id"]
+
+
 def mnda(sign: bool = False) -> dict[str, Any]:
-    org = orgs()[0]["id"]
+    org = first_org()
     got = call("GET", f"/keys/orgs/{org}/mnda")
     if sign and got.get("status") == "none":
         got = call("POST", f"/keys/orgs/{org}/mnda")
@@ -517,12 +556,11 @@ def create_org(name: str) -> dict[str, Any]:
     made = call("POST", "/keys/orgs", json={"name": name})
     if not (isinstance(made, dict) and isinstance(made.get("id"), str)):
         raise Error("the server sent no organization")
-    cfg = config.load()
-    cfg["org"] = made["id"]
-    if isinstance(made.get("message"), str):
-        cfg["no_api_key"] = made["message"].rstrip(".")
-    cfg["no_api_key_code"] = "no_keys_yet" if made.get("access") == "active" else "awaiting_approval"
-    config.save(cfg)
+    with config.edit() as cfg:
+        cfg["org"] = made["id"]
+        if isinstance(made.get("message"), str):
+            cfg["no_api_key"] = made["message"].rstrip(".")
+        cfg["no_api_key_code"] = "no_keys_yet" if made.get("access") == "active" else "awaiting_approval"
     return made
 
 

@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from metaphi import accounts, config, errors, session
+from metaphi import accounts, config, errors
 
 RETRIES = 2
 BASE_S = 0.5
@@ -127,7 +127,7 @@ def client(key: str) -> httpx.Client:
 def key(api_key: str | None, test: bool) -> str:
     key = config.api_key(api_key, test)
     if not key:
-        if not session.signed_in():
+        if not config.load().get("access_token"):
             raise accounts.need(
                 "no test key: run `kennet login`, or set METAPHI_API_KEY to a test key"
                 if test

@@ -351,12 +351,11 @@ def _ledger() -> list[dict[str, Any]]:
 
 
 def _save(rows: list[dict[str, Any]]) -> None:
-    cfg = config.load()
-    if rows:
-        cfg["agents"] = rows
-    else:
-        cfg.pop("agents", None)
-    config.save(cfg)
+    with config.edit() as cfg:
+        if rows:
+            cfg["agents"] = rows
+        else:
+            cfg.pop("agents", None)
 
 
 def _note(rows: list[dict[str, Any]], row: dict[str, Any]) -> None:

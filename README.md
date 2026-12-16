@@ -72,11 +72,12 @@ Without a display (over SSH, or Linux with no `DISPLAY`) or with `--device`, `ke
 code to enter in a browser on any device, and waits until you approve it there.
 
 `kennet login` signs you in as yourself and hands this machine your organization's keys: a live key (`mai_sk_...`)
-and a test key (`mai_sk_test_...`). They are kept in the config file (`~/.config/metaphi/config.json`, mode 600) and are
-never printed. The sign-in is a session: an access token good for an hour, renewed as it ends by a refresh token that
-changes on every use. On Linux and Windows those two go to the OS keyring (the Secret Service, the Credential
-Manager) when it answers; on macOS they stay in the config file, since the Keychain asks a person before an updated
-kennet reads them and an agent cannot answer (`METAPHI_CREDENTIALS_STORE=keyring` puts them there anyway). Logging in
+and a test key (`mai_sk_test_...`), never printed. The sign-in is a session: an access token good for an hour, renewed
+as it ends by a refresh token that changes on every use. The keys and the session go to the OS keyring (the Secret
+Service, the Credential Manager) when it answers without asking anyone, else into the config file
+(`~/.config/metaphi/config.json`, mode 600). macOS keeps the file, since the Keychain asks a person before an updated
+kennet reads them and an agent cannot answer; so does Linux off a terminal or with the collection locked.
+`METAPHI_CREDENTIALS_STORE=keyring` or `=file` decides it outright. Logging in
 again replaces the keys; `kennet logout` ends the session and revokes them. If your organization has no twinning access yet, the sign-in still
 works and says why no key was saved.
 

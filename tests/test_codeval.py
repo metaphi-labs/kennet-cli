@@ -455,7 +455,7 @@ def test_a_signed_in_key_is_checked_from_its_saved_scopes_with_no_call(monkeypat
     access = respx.get(f"{API}/codeval/access").mock(return_value=httpx.Response(204))
     monkeypatch.delenv("METAPHI_API_KEY", raising=False)
     key = config.KEY_PREFIX + "login"
-    cfg = {"session": {"access_token": "t"}, "api_key": key, "api_key_from": "login", "scopes": [codeval.SCOPE]}
+    cfg = {"access_token": "t", "api_key": key, "api_key_from": "login", "scopes": [codeval.SCOPE]}
     monkeypatch.setattr(config, "load", lambda: cfg)
     codeval.key_ready()
     assert access.call_count == 0

@@ -22,7 +22,7 @@ from typing import IO, Any
 
 import httpx
 
-from metaphi import __version__, accounts, agents, config, errors, palette, session, skill, update
+from metaphi import __version__, accounts, agents, config, errors, palette, skill, update
 
 FAILED, AUTH, LATER, UPGRADE, NEEDS_PERSON = 1, 3, 4, 5, 6
 # kennet codeval: an owner or admin must open CodeVal for the organization
@@ -132,10 +132,9 @@ def cmd_login(a: argparse.Namespace) -> None:
     if a.with_api_key:
         if not key or not key.startswith(config.KEY_PREFIX):
             raise accounts.Error(f"that is not an organization key ({config.KEY_PREFIX}...)")
-        cfg = config.load()
-        cfg["api_key"] = key
-        cfg.pop("api_key_from", None)
-        config.save(cfg)
+        with config.edit() as cfg:
+            cfg["api_key"] = key
+            cfg.pop("api_key_from", None)
         _out(a, {"keys": True}, "key saved on this machine")
         return
     if a.wait is not None:
@@ -156,7 +155,8 @@ def _login_wait(a: argparse.Namespace) -> None:
     started = accounts.pending()
     if started is None:
         started = accounts.device_start()
-        config.save({**config.load(), accounts.PENDING: started})
+        with config.edit() as cfg:
+            cfg[accounts.PENDING] = started
         _progress(a)(f"To sign in, open {started['url']} and enter the code {started['user_code']}")
     try:
         got = accounts.device_poll(started, a.wait, now=True)
@@ -241,7 +241,7 @@ def cmd_whoami(a: argparse.Namespace) -> None:
     cfg = config.load()
     env = os.environ.get("METAPHI_API_KEY")
     key = env or cfg.get("api_key")
-    signed = session.signed_in()
+    signed = bool(cfg.get("access_token"))
     if not signed and not key:
         raise accounts.need("not signed in; run `kennet login`", "not_signed_in", "kennet login")
     orgs, credit, left = [], {}, {}
@@ -427,7 +427,8 @@ def _codeval_signin(a: argparse.Namespace, say: Callable[[str], None], stream: I
         started = accounts.pending()
         if started is None:
             started = accounts.device_start()
-            config.save({**config.load(), accounts.PENDING: started})
+            with config.edit() as cfg:
+                cfg[accounts.PENDING] = started
         say("")
         code = palette.paint(started["user_code"], "accent", stream, bold=True)
         say(f"To send, sign in at {started['url']} with code {code}")
@@ -1196,7 +1197,7 @@ def cmd_org_join(a: argparse.Namespace) -> None:
 
 
 def _my_org(a: argparse.Namespace) -> str:
-    return a.org or accounts.orgs()[0]["id"]
+    return a.org or accounts.first_org()
 
 
 def cmd_org_domain(a: argparse.Namespace) -> None:
