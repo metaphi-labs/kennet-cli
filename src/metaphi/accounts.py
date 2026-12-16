@@ -220,6 +220,8 @@ def token() -> str | None:
     refresh token accounts calls dead (`invalid_grant`) ends the sign-in here."""
     if not _due(cfg := config.load()):
         return cfg.get("access_token") or None
+    if config.editing():
+        raise Error("kennet asked for a refresh inside a configuration change; this is a bug in kennet")
     with config.edit() as cfg:
         if not _due(cfg):
             return cfg.get("access_token") or None
@@ -272,27 +274,32 @@ def _keys(fresh: bool = True) -> Any:
     return body
 
 
-def _ended(cfg: dict[str, Any]) -> None:
-    """End on the server whatever sign-in `cfg` holds, best effort: a session's refresh token revoked (RFC 7009), a
-    bearer from before sessions signed out at `/logout`. Either takes back the keys it handed this machine."""
+def _ended(held: dict[str, Any]) -> None:
+    """End on the server, best effort, the sign-in `held` names, already forgotten here: a session's refresh token is
+    revoked (RFC 7009), a bearer from before sessions signed out at `/logout`. Either takes back the keys it handed
+    this machine."""
     with contextlib.suppress(httpx.HTTPError), _http() as h:
-        if cfg.get("refresh_token"):
+        if held.get("refresh_token"):
             h.post(
                 "/oauth/revoke",
-                data={"token": cfg["refresh_token"], "token_type_hint": "refresh_token", "client_id": CLIENT_ID},
+                data={"token": held["refresh_token"], "token_type_hint": "refresh_token", "client_id": CLIENT_ID},
             )
-        elif cfg.get("access_token"):
-            h.post("/logout", headers={"authorization": f"Bearer {cfg['access_token']}"})
-        if cfg.get("token"):  # the long-lived bearer a kennet before 0.1.76 kept
-            h.post("/logout", headers={"authorization": f"Bearer {cfg['token']}"})
+        elif held.get("access_token"):
+            h.post("/logout", headers={"authorization": f"Bearer {held['access_token']}"})
+
+
+def _forget(*names: str) -> dict[str, Any]:
+    """Forget the sign-in here (`SESSION` and `names`), and give what it held."""
+    with config.edit() as cfg:
+        held = {k: cfg.pop(k, None) for k in (*SESSION, *names)}
+    return held
 
 
 def _opened(answer: dict[str, Any]) -> dict[str, Any]:
-    """The session a token endpoint opened: the one held before ends first (its keys with it), then this one is kept,
-    and the organization's keys are asked for on it."""
+    """The session a token endpoint opened: the one held before is forgotten and ended (its keys with it), then this
+    one is kept, and the organization's keys are asked for on it."""
+    _ended(_forget())
     with config.edit() as cfg:
-        _ended(cfg)
-        cfg.pop("token", None)
         _session(cfg, answer)
     return _keys()
 
@@ -482,24 +489,10 @@ def login(
 
 
 def logout() -> None:
-    """Sign out here and on the server (`_ended`). The local forget happens whatever the server answers."""
-    with config.edit() as cfg:
-        try:
-            _ended(cfg)
-        finally:
-            for name in (
-                *SESSION,
-                "token",
-                "email",
-                "api_key",
-                "api_key_from",
-                "test_api_key",
-                "org",
-                "no_api_key",
-                "no_api_key_code",
-                "step_up",
-            ):
-                cfg.pop(name, None)
+    """Sign out here, then on the server (`_ended`), whatever it answers."""
+    _ended(
+        _forget("email", "api_key", "api_key_from", "test_api_key", "org", "no_api_key", "no_api_key_code", "step_up")
+    )
 
 
 def _person() -> dict[str, str]:

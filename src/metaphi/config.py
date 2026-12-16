@@ -1,17 +1,18 @@
-"""The configuration: config.json under `home()`, and the credentials beside it. The credentials (the organization's
-keys, the sign-in's access and refresh tokens: `CREDENTIALS`) go to the OS keyring (the Secret Service on Linux, the
-Windows Credential Manager; the macOS Keychain on request) when one answers without asking anyone, else into
-config.json at 0600 with the rest; config.json then says `"store": "keyring"` and holds no credential. `load` gives
-both as one dict and `save` splits them, so no caller knows where a credential lives.
+"""The configuration: config.json under `home()`, and the credentials (`CREDENTIALS`: the organization's keys, the
+sign-in's access and refresh tokens) beside it. `load` gives both as one dict and `save` splits them, so no caller
+knows where a credential lives.
 
-The keyring is never allowed to ask a person: an agent driving kennet cannot answer. So macOS keeps the file by default
-(the Keychain asks before a program it does not recognise, a kennet updated since, reads an item), and on Linux a
-locked collection, or a stdin that is no terminal, means the file; the collection is asked whether it is locked,
-never unlocked. `METAPHI_CREDENTIALS_STORE` (`file` | `keyring`) decides it outright, and `file` never touches the
-keyring; a `METAPHI_HOME` of its own (a test, a second profile) keeps its own file.
+Where they live is chosen once, when credentials are first written (a sign-in), and config.json records it as
+`credentials_store`: `keyring`, the OS keyring, holding them; `file`, config.json itself at 0600. Every later process
+reads and writes where it says, and stops with what to do when that store cannot be read; it never moves them. To
+move them, sign out and in again: `METAPHI_CREDENTIALS_STORE` (`file` | `keyring` | `auto`, the default) is read only
+then. `auto` is the keyring on a Linux terminal with an unlocked Secret Service and the file elsewhere: the macOS
+Keychain asks a person before a kennet updated since (an unsigned binary) reads an item, and an agent cannot answer.
+A keyring that could ask (a locked collection, which is checked and never unlocked; a backend that is not the Secret
+Service on Linux; the Keychain with no one at the terminal) is never read.
 
-Every change is made under one lock on the directory (`locked`, `edit`), so two kennet processes never lose each
-other's writes, and a sign-in is refreshed by one of them at a time."""
+Every read and change is made under one lock on the directory (`locked`, `edit`), so two kennet processes never lose
+each other's writes, and a sign-in is refreshed by one of them at a time."""
 
 from __future__ import annotations
 
@@ -113,23 +114,15 @@ def _read_file() -> dict[str, Any]:
 CREDENTIALS = ("api_key", "test_api_key", "access_token", "refresh_token")
 SERVICE = "kennet"
 FILE, KEYRING = "file", "keyring"
-_held: dict[str, str] | None = None  # what the keyring gave this process, until the next lock or write
-_usable: bool | None = None
-_warned_keyring = False
+STORE = "credentials_store"  # in config.json: where the credentials live
 
 
-def _chosen() -> str:
-    return os.environ.get("METAPHI_CREDENTIALS_STORE", "").strip().lower()
-
-
-def _linux() -> bool:
-    return sys.platform.startswith("linux")
+def _tty() -> bool:
+    return getattr(sys.stdin, "isatty", lambda: False)()
 
 
 def _locked_collection() -> bool:
     """Whether the Secret Service's collection is locked, asked without unlocking it (which would open a dialog)."""
-    if not _linux():
-        return False
     try:
         import secretstorage
 
@@ -139,36 +132,35 @@ def _locked_collection() -> bool:
         return True
 
 
-def _probe() -> bool:
+def _unaskable() -> str | None:
+    """Why the keyring cannot be used now without perhaps asking a person; None when it can."""
     try:
         import keyring
-        from keyring.backends import fail
 
         backend = keyring.get_keyring()
-        if isinstance(backend, fail.Keyring) or getattr(backend, "priority", 0) <= 0 or _locked_collection():
-            return False
-        name, value = f"probe-{os.getpid()}", secrets.token_hex(8)
-        keyring.set_password(SERVICE, name, value)
-        try:
-            return keyring.get_password(SERVICE, name) == value
-        finally:
-            keyring.delete_password(SERVICE, name)
-    except Exception:  # noqa: BLE001 - no backend, an absent Secret Service, a sandbox: the file it is
-        return False
+    except Exception as e:  # noqa: BLE001 - no backend at all
+        return str(e)
+    every = getattr(backend, "backends", None) or [backend]
+    if getattr(backend, "priority", 0) <= 0:
+        return "there is no keyring"
+    if sys.platform.startswith("linux"):
+        if any(type(b).__module__ != "keyring.backends.SecretService" for b in every):
+            return "the keyring is not the Secret Service"
+        if _locked_collection():
+            return "the keyring is locked"
+    elif sys.platform == "darwin" and not _tty():
+        return "the macOS Keychain may ask a person, and no one is at this terminal"
+    return None
 
 
-def store() -> str:
-    """Where credentials written now go: `KEYRING` or `FILE`."""
-    global _usable
-    chosen = _chosen()
-    if chosen == FILE:
-        return FILE
-    tty = getattr(sys.stdin, "isatty", lambda: False)()
-    if chosen != KEYRING and (os.environ.get("METAPHI_HOME") or sys.platform == "darwin" or (_linux() and not tty)):
-        return FILE
-    if _usable is None:
-        _usable = _probe()
-    return KEYRING if _usable else FILE
+def _first_store() -> str:
+    """Where a sign-in's credentials go when none are kept yet: `METAPHI_CREDENTIALS_STORE`, or `auto`'s choice."""
+    chosen = os.environ.get("METAPHI_CREDENTIALS_STORE", "").strip().lower() or "auto"
+    if chosen in (FILE, KEYRING):
+        return chosen
+    if chosen != "auto":
+        raise Error(f"METAPHI_CREDENTIALS_STORE is {chosen!r}; use file, keyring or auto")
+    return KEYRING if sys.platform.startswith("linux") and _tty() and _unaskable() is None else FILE
 
 
 def _entry(name: str) -> str:
@@ -176,20 +168,18 @@ def _entry(name: str) -> str:
 
 
 def _from_keyring() -> dict[str, str]:
-    global _held, _warned_keyring
-    if _held is None:
-        try:
-            if _chosen() == FILE or _locked_collection():
-                raise PermissionError("locked, or METAPHI_CREDENTIALS_STORE=file")
+    why = _unaskable()
+    try:
+        if why is None:
             import keyring
 
-            _held = {k: v for k in CREDENTIALS if (v := keyring.get_password(SERVICE, _entry(k)))}
-        except Exception as e:  # noqa: BLE001 - read as signed out, and said once: never a dialog, never a crash
-            if not _warned_keyring:
-                _warned_keyring = True
-                print(f"kennet: warning: the keyring did not give the saved sign-in ({e}); signed out", file=sys.stderr)
-            return {}
-    return _held
+            return {k: v for k in CREDENTIALS if (v := keyring.get_password(SERVICE, _entry(k)))}
+    except Exception as e:  # noqa: BLE001 - a backend that refused: said, never read as signed out
+        why = str(e) or type(e).__name__
+    raise Error(
+        f"kennet's sign-in is in the keyring, which cannot be read now ({why}); unlock it or run kennet at a terminal, "
+        f"or start over: delete {path()} and run `METAPHI_CREDENTIALS_STORE=file kennet login`"
+    )
 
 
 def _put(held: dict[str, str]) -> None:
@@ -205,48 +195,56 @@ def _put(held: dict[str, str]) -> None:
 
 
 def load() -> dict[str, Any]:
-    """config.json with the credentials wherever they live. Credentials still in the file where a keyring now answers
-    move there, once."""
-    cfg = _read_file()
-    if cfg.pop("store", None) == KEYRING:
-        return {**cfg, **_from_keyring()}
-    if any(k in cfg for k in CREDENTIALS) and _chosen() != FILE and store() == KEYRING:
-        save(cfg)
-    return cfg
+    """config.json with the credentials from where it says they live. A bearer from before sessions (`token`) is
+    renamed the access token, in place."""
+    with locked():
+        cfg = _read_file()
+        if cfg.pop(STORE, None) == KEYRING:
+            cfg.update(_from_keyring())
+        if "token" in cfg:
+            cfg.setdefault("access_token", cfg.pop("token"))
+            save(cfg)
+        return cfg
 
 
-_thread_lock = threading.RLock()
-_depth = 0
+_lock = threading.RLock()
+_local = threading.local()
+
+
+def editing() -> bool:
+    """Whether this thread is inside `edit()`, where nothing may call the network but a refresh."""
+    return getattr(_local, "editing", False)
 
 
 @contextlib.contextmanager
 def locked() -> Iterator[None]:
-    """The directory's lock, held across processes (flock) and threads; re-entrant within one."""
-    global _depth, _held
-    with _thread_lock:
-        fd = None
-        if _depth == 0:
-            fd = os.open(_dir() / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
-            with contextlib.suppress(ImportError):  # Windows: no flock; one process at a time is the user's
+    """The directory's lock, held across processes (flock) and threads; re-entrant within one thread."""
+    with _lock:
+        if getattr(_local, "fd", None) is not None:
+            yield
+            return
+        _local.fd = os.open(_dir() / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            with contextlib.suppress(ImportError):  # Windows: no flock; the thread lock is all there is
                 import fcntl
 
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            _held = None  # what another process wrote is read again
-        _depth += 1
-        try:
+                fcntl.flock(_local.fd, fcntl.LOCK_EX)
             yield
         finally:
-            _depth -= 1
-            if fd is not None:
-                os.close(fd)
+            os.close(_local.fd)
+            _local.fd = None
 
 
 @contextlib.contextmanager
 def edit() -> Iterator[dict[str, Any]]:
-    """Read, change and write the configuration as one step under the lock."""
+    """Read, change and write the configuration as one step under the lock; nothing is written if the read failed."""
     with locked():
         cfg = load()
-        yield cfg
+        was, _local.editing = editing(), True
+        try:
+            yield cfg
+        finally:
+            _local.editing = was
         save(cfg)
 
 
@@ -277,21 +275,26 @@ def _write_file(cfg: dict[str, Any]) -> None:
 
 
 def save(cfg: dict[str, Any]) -> None:
-    """Write the configuration, its credentials to the keyring when one answers (`store`), else into the file."""
-    global _held
-    cfg = {k: v for k, v in cfg.items() if k != "store"}
+    """Write the configuration, its credentials where config.json says they live, or, with none kept yet, where
+    `_first_store` chooses. With no credential left, it names no store again."""
+    cfg = {k: v for k, v in cfg.items() if k != STORE}
     held = {k: str(cfg.pop(k)) for k in CREDENTIALS if cfg.get(k)}
     for k in CREDENTIALS:
         cfg.pop(k, None)
     with locked():
-        if store() == KEYRING:
-            try:
-                _put(held)
-                cfg["store"], _held = KEYRING, held
-            except Exception:  # noqa: BLE001 - a keyring that refuses the write: the file, as on a machine with none
-                cfg.update(held)
+        try:
+            kept = _read_file()
+        except Error:  # a file not ours to read (corrupt, a link elsewhere): replaced, naming no store
+            kept = {}
+        where = kept.get(STORE) or (FILE if any(k in kept for k in (*CREDENTIALS, "token")) else None)
+        if where is None and held:
+            where = _first_store()
+        if where == KEYRING:
+            _put(held)
         else:
             cfg.update(held)
+        if held:
+            cfg[STORE] = where
         _write_file(cfg)
 
 

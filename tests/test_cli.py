@@ -539,7 +539,6 @@ def test_logout_revokes_the_session_and_clears_both_keys():
         {
             "access_token": "tok",
             "refresh_token": "ref",
-            "token": "old90",
             "email": "alice@example.test",
             "api_key": "mai_sk_live",
             "api_key_from": "login",
@@ -551,9 +550,9 @@ def test_logout_revokes_the_session_and_clears_both_keys():
     assert cli.main(["logout"]) == 0
     sent = dict(parse_qsl(out.calls[0].request.content.decode()))
     assert sent == {"token": "ref", "token_type_hint": "refresh_token", "client_id": "metaphi-cli"}
-    assert old.calls[0].request.headers["authorization"] == "Bearer old90" and config.load() == {}
-    config.save({"access_token": "opaque"})  # a bearer accounts handed before sessions: signed out at /logout
-    assert cli.main(["logout"]) == 0 and old.calls[1].request.headers["authorization"] == "Bearer opaque"
+    assert not old.calls and config.load() == {}
+    config._write_file({"token": "old90"})  # the bearer a kennet before sessions kept: signed out at /logout
+    assert cli.main(["logout"]) == 0 and old.calls[0].request.headers["authorization"] == "Bearer old90"
     out.mock(side_effect=httpx.ConnectError("down"))  # the server not answering still signs out here
     config.save({"access_token": "tok", "refresh_token": "ref"})
     assert cli.main(["logout"]) == 0 and config.load() == {}

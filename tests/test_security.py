@@ -173,6 +173,7 @@ def test_the_keys_and_a_file_session_are_in_the_config_file_at_0600(home):
         "api_key": "mai_sk_k",
         "test_api_key": "mai_sk_test_k",
         "email": "alice@example.test",
+        "credentials_store": "file",
     }
     assert config.path().stat().st_mode & 0o777 == 0o600 and config.load()["access_token"] == "tok"
 
@@ -197,71 +198,64 @@ class Memory(keyring.backend.KeyringBackend):
 @pytest.fixture
 def keyring_held(monkeypatch):
     monkeypatch.setenv("METAPHI_CREDENTIALS_STORE", "keyring")
-    monkeypatch.setattr(config, "_usable", True)
-    monkeypatch.setattr(config, "_locked_collection", lambda: False)
+    monkeypatch.setattr(config, "_unaskable", lambda: None)
     held = Memory()
     monkeypatch.setattr(keyring.core, "_keyring_backend", held)
     return held
 
 
-def test_credentials_are_in_the_keyring_where_one_answers_and_never_in_the_file(home, keyring_held):
+def test_credentials_stay_in_the_store_chosen_at_sign_in_and_never_in_the_file(home, keyring_held, monkeypatch):
     secret = {"access_token": "acc", "refresh_token": "ref", "api_key": "mai_sk_k", "test_api_key": "mai_sk_test_k"}
-    config.save({**secret, "email": "alice@example.test", "expires_at": 1.0})
-    assert json.loads(config.path().read_text()) == {
-        "email": "alice@example.test",
-        "expires_at": 1.0,
-        "store": "keyring",
-    }
+    config.save({**secret, "email": "alice@example.test"})
+    on_disk = {"email": "alice@example.test", "credentials_store": "keyring"}
+    assert json.loads(config.path().read_text()) == on_disk
     assert set(keyring_held.held.values()) == set(secret.values()) and {s for s, _ in keyring_held.held} == {"kennet"}
-    config._held = None
-    assert config.load() == {**secret, "email": "alice@example.test", "expires_at": 1.0}
-    config.save({"email": "alice@example.test"})  # a sign-out: the keyring's entries go
-    assert keyring_held.held == {} and config.load() == {"email": "alice@example.test"}
+    monkeypatch.setenv("METAPHI_CREDENTIALS_STORE", "file")  # read only at sign-in: a later process keeps the keyring
+    with config.edit() as cfg:
+        cfg["refresh_token"] = "ref2"
+    assert config.load() == {**secret, "refresh_token": "ref2", "email": "alice@example.test"}
+    assert json.loads(config.path().read_text()) == on_disk
+    config.save({"email": "alice@example.test"})  # a sign-out: the entries go, and so does the choice
+    assert keyring_held.held == {} and json.loads(config.path().read_text()) == {"email": "alice@example.test"}
+    config.save({"api_key": "mai_sk_k"})
+    assert json.loads(config.path().read_text()) == {"api_key": "mai_sk_k", "credentials_store": "file"}
 
 
-def test_plaintext_keys_move_to_the_keyring_on_first_read(home, keyring_held, monkeypatch):
-    monkeypatch.setenv("METAPHI_CREDENTIALS_STORE", "file")
-    config.save({"api_key": "mai_sk_k", "email": "a@x.test"})
-    assert "mai_sk_k" in config.path().read_text()
-    monkeypatch.setenv("METAPHI_CREDENTIALS_STORE", "keyring")
-    assert config.load() == {"api_key": "mai_sk_k", "email": "a@x.test"}
-    assert "mai_sk_k" not in config.path().read_text() and list(keyring_held.held.values()) == ["mai_sk_k"]
-
-
-def test_a_keyring_that_cannot_be_read_without_asking_is_never_asked(home, keyring_held, monkeypatch, capsys):
+def test_a_keyring_that_cannot_be_read_without_asking_stops_and_nothing_is_written(home, keyring_held, monkeypatch):
     config.save({"access_token": "acc", "email": "a@x.test"})
-    config._held = None
-    for why in ("locked", "file"):
-        if why == "locked":
-            monkeypatch.setattr(config, "_locked_collection", lambda: True)
-        else:
-            monkeypatch.setenv("METAPHI_CREDENTIALS_STORE", "file")
-        monkeypatch.setattr(keyring_held, "get_password", lambda *a: pytest.fail("asked the keyring"))
-        assert config.load() == {"email": "a@x.test"}  # signed out, said once on stderr
-    assert capsys.readouterr().err.count("the keyring did not give the saved sign-in") == 1
+    before = config.path().read_text()
+    monkeypatch.setattr(config, "_unaskable", lambda: "the keyring is locked")
+    monkeypatch.setattr(keyring_held, "get_password", lambda *a: pytest.fail("asked the keyring"))
+    with pytest.raises(config.Error, match="the keyring is locked"), config.edit() as cfg:
+        cfg["agents"] = []
+    assert config.path().read_text() == before and list(keyring_held.held.values()) == ["acc"]
 
 
-def test_the_store_is_the_file_on_macos_in_a_home_of_its_own_off_a_terminal_or_with_no_keyring(home, monkeypatch):
-    monkeypatch.setattr(config, "_usable", True)
-    assert config.store() == "file"  # METAPHI_HOME of its own
-    monkeypatch.delenv("METAPHI_HOME")
+def test_auto_picks_the_keyring_only_on_a_linux_terminal_that_can_read_it(home, monkeypatch):
+    monkeypatch.setattr(config, "_unaskable", lambda: None)
     for platform, tty, store in (
         ("darwin", True, "file"),
         ("linux", True, "keyring"),
         ("linux", False, "file"),
-        ("win32", False, "keyring"),
+        ("win32", True, "file"),
     ):
         monkeypatch.setattr(config.sys, "platform", platform)
         monkeypatch.setattr(config.sys, "stdin", type("In", (), {"isatty": lambda self, t=tty: t})())
-        assert config.store() == store, (platform, tty)
-    monkeypatch.setattr(config, "_usable", False)
-    assert config.store() == "file"
+        assert config._first_store() == store, (platform, tty)
+    monkeypatch.setattr(config, "_unaskable", lambda: "the keyring is locked")
+    assert config._first_store() == "file"
     monkeypatch.setenv("METAPHI_CREDENTIALS_STORE", "keyring")
-    monkeypatch.setattr(config.sys, "platform", "darwin")
-    monkeypatch.setattr(config, "_usable", True)
-    assert config.store() == "keyring"
-    monkeypatch.setenv("METAPHI_CREDENTIALS_STORE", "file")
-    assert config.store() == "file"
+    assert config._first_store() == "keyring"
+
+
+def test_a_bearer_from_before_sessions_becomes_the_access_token_in_place(home):
+    config._write_file({"token": "old90", "api_key": "mai_sk_k"})
+    assert config.load() == {"access_token": "old90", "api_key": "mai_sk_k"}
+    assert json.loads(config.path().read_text()) == {
+        "access_token": "old90",
+        "api_key": "mai_sk_k",
+        "credentials_store": "file",
+    }
 
 
 def test_every_change_to_the_configuration_is_made_under_one_lock(home):
