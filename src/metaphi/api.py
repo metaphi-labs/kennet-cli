@@ -127,8 +127,7 @@ def client(key: str) -> httpx.Client:
 def key(api_key: str | None, test: bool) -> str:
     key = config.api_key(api_key, test)
     if not key:
-        cfg = config.load()
-        if not cfg.get("token"):
+        if not config.load().get("access_token"):
             raise accounts.need(
                 "no test key: run `kennet login`, or set METAPHI_API_KEY to a test key"
                 if test
@@ -136,7 +135,7 @@ def key(api_key: str | None, test: bool) -> str:
                 "not_signed_in",
                 "kennet login",
             )
-        raise accounts.no_key(cfg)
+        raise accounts.no_key(config.load())
     if not key.startswith(config.KEY_PREFIX):
         raise accounts.Error(f"that is not an organization key ({config.KEY_PREFIX}...)")
     return key

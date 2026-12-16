@@ -72,9 +72,14 @@ Without a display (over SSH, or Linux with no `DISPLAY`) or with `--device`, `ke
 code to enter in a browser on any device, and waits until you approve it there.
 
 `kennet login` signs you in as yourself and hands this machine your organization's keys: a live key (`mai_sk_...`)
-and a test key (`mai_sk_test_...`). They are kept in the config file (`~/.config/metaphi/config.json`, mode 600) and are
-never printed. No OS keychain is used: it prompts a person, and an agent cannot answer. Logging in again
-replaces them; `kennet logout` revokes them. If your organization has no twinning access yet, the sign-in still
+and a test key (`mai_sk_test_...`), never printed. The sign-in is a session: an access token good for an hour, renewed
+as it ends by a refresh token that changes on every use. Where the keys and the session are kept is chosen at sign-in
+and recorded in the config file (`~/.config/metaphi/config.json`, mode 600) as `credentials_store`: `file`, that file;
+`keyring`, the OS keyring. `METAPHI_CREDENTIALS_STORE=file|keyring|auto` sets it (read only at sign-in); `auto`, the
+default, is the keyring on a Linux terminal with an unlocked Secret Service and the file elsewhere, since the macOS
+Keychain asks a person before an updated kennet reads it and an agent cannot answer. To move them, log out and in
+again. A keyring that cannot be read without asking someone is never read: kennet stops and says what to do. Logging in
+again replaces the keys; `kennet logout` ends the session and revokes them. If your organization has no twinning access yet, the sign-in still
 works and says why no key was saved.
 
 `kennet twin trace.json --test` runs on the test key. Test runs go through the same pipeline but cost nothing; files
@@ -237,7 +242,7 @@ except MetaphiError as e:
 | Class | `type` | Codes, for example |
 | --- | --- | --- |
 | `BillingError` | `billing_error` | `out_of_credit` |
-| `AuthError` | `auth_error` | `no_organization` |
+| `AuthError` | `auth_error` | `not_signed_in` |
 | `RateLimitError` | `rate_limit_error` | `rate_limited_concurrent`, `rate_limited_daily` |
 | `InvalidRequestError` | `invalid_request_error` | `invalid_key`, `upload_already_run`, `task_not_found` |
 | `RunError` | `run_error` | `twin_unclean`, `not_text`, `too_large`, `session_failed`, `budget_exceeded` |
@@ -253,7 +258,7 @@ but for the last:
 | Code | When | `next_step` |
 | --- | --- | --- |
 | `not_signed_in` | no sign-in on this machine, or the server has ended it | `kennet login` |
-| `no_api_key` | signed in, but the sign-in was handed no key; the message says why, and `reason` which it is (below). Keys come with a sign-in, so `kennet login` saves them once the organization has access | `kennet org join <org>` when an organization has invited you (`invitation_pending`); `kennet org create <name>` when you are in no organization and none has; `null` when you were taken out of yours (`removed`: an owner of it adds you back), while yours waits for approval, and from `login` itself; else `kennet login` |
+| `no_api_key` | signed in, but the sign-in was handed no key; the message says why, and `reason` which it is (below). Keys come with a sign-in, so `kennet login` saves them once the organization has access | `null` while your organization waits for approval, and from `login` itself; else `kennet login` |
 | `not_manager` | `kennet org members` or `kennet keys` by a person in the organization who is not its owner or admin; the message says their role | `null` |
 | `confirmation_required` | `kennet keys revoke` away from a terminal, or under `--json`, without `--yes` | the same command with `--yes` (a revoke by id) |
 | `sign_in_required` | `kennet codeval` not signed in for CodeVal away from a terminal, or under `--json` (exit 3, with `sign_in`) | `kennet login --wait 300 --json` |
@@ -516,22 +521,20 @@ may spend now (`you:`: what is left under your monthly limit or the organization
 when you may see it, and which key calls run on (the saved one, or `METAPHI_API_KEY`), by its last four characters. It
 asks the service whether each key works, and exits 0 only when the one in use does.
 
-If an organization has invited you, `kennet login` and `kennet whoami` say so (`invitation_pending`) and name the
-command that accepts it:
+Signing in gives you an organization of your own. `kennet whoami` lists the invitations other organizations have sent
+you, and one is accepted with:
 
 ```sh
 kennet org join acme          # or the invitation's id, inv_...; you join in the role it names, and its keys are saved
 ```
 
-If you are in no organization and none has invited you, make yours: `kennet org create "Acme Robotics"`. You own
-it. During the private beta Metaphi AI approves each new organization; you are mailed when yours is, and
-`kennet login` then saves its keys, with no second sign-in. `kennet whoami` says so while it waits.
+A team makes its own: `kennet org create "Acme Robotics"`. You own it. During the private beta Metaphi AI approves
+each new organization; you are mailed when yours is, and `kennet login` then saves its keys, with no second sign-in.
+`kennet whoami` says so while it waits.
 
 A sign-in handed no key clears the keys and organization saved before it and keeps why, so `kennet whoami` says that
-reason again rather than a refused key. If an owner or admin takes you out of your organization, its keys stop working
-and the CLI says so (`removed`): only an owner of it can add you back. When a saved key is refused, `kennet whoami` says
-why from what it may read, and changes no key: an invitation to accept, a key replaced by a sign-in elsewhere, or no
-organization at all; `kennet login` then says the rest.
+reason again rather than a refused key. When a saved key is refused, `kennet whoami` says why from what it may read
+(a key replaced by a sign-in elsewhere), and changes no key; `kennet login` then says the rest.
 
 A sign-in the server has ended is an error, not a name read back from a file.
 

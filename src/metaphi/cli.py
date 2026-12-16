@@ -108,15 +108,14 @@ def _signed_in(a: argparse.Namespace, got: dict, joined: dict | None = None) -> 
         )
         return
     why = got.get("no_api_key") or "the server sent none"
-    e = accounts.no_key({**got, "no_api_key": why}, again=False, fresh=accounts.invited(got))
-    reason = e.context.get("reason")
+    e = accounts.no_key({**got, "no_api_key": why}, again=False)
     if not a.json:
-        lines = [said, f"Signed in as {got.get('email')}."]
-        if reason not in ("invitation_pending", "removed"):
-            lines += [
-                f"No key was saved: {why}.",
-                "`kennet login` saves the keys once that changes, with no second sign-in.",
-            ]
+        lines = [
+            said,
+            f"Signed in as {got.get('email')}.",
+            f"No key was saved: {why}.",
+            "`kennet login` saves the keys once that changes, with no second sign-in.",
+        ]
         print("\n".join(x for x in lines if x))
     e.context = {
         "email": got.get("email"),
@@ -133,10 +132,9 @@ def cmd_login(a: argparse.Namespace) -> None:
     if a.with_api_key:
         if not key or not key.startswith(config.KEY_PREFIX):
             raise accounts.Error(f"that is not an organization key ({config.KEY_PREFIX}...)")
-        cfg = config.load()
-        cfg["api_key"] = key
-        cfg.pop("api_key_from", None)
-        config.save(cfg)
+        with config.edit() as cfg:
+            cfg["api_key"] = key
+            cfg.pop("api_key_from", None)
         _out(a, {"keys": True}, "key saved on this machine")
         return
     if a.wait is not None:
@@ -157,7 +155,8 @@ def _login_wait(a: argparse.Namespace) -> None:
     started = accounts.pending()
     if started is None:
         started = accounts.device_start()
-        config.save({**config.load(), accounts.PENDING: started})
+        with config.edit() as cfg:
+            cfg[accounts.PENDING] = started
         _progress(a)(f"To sign in, open {started['url']} and enter the code {started['user_code']}")
     try:
         got = accounts.device_poll(started, a.wait, now=True)
@@ -231,19 +230,19 @@ def _key_status(key: str | None, source: str) -> tuple[dict | None, errors.Metap
     return {"source": source, "hint": _hint(key), "status": "ok" if e is None else e.code or "error"}, e
 
 
-def _invitations(cfg: dict, orgs: list) -> list[dict]:
+def _invitations() -> list[dict]:
     try:
         return accounts.invitations()
     except config.Error:
-        held = accounts.invited(cfg)
-        return [held] if held and not accounts.expired(held) and not orgs else []
+        return []
 
 
 def cmd_whoami(a: argparse.Namespace) -> None:
     cfg = config.load()
     env = os.environ.get("METAPHI_API_KEY")
     key = env or cfg.get("api_key")
-    if not cfg.get("token") and not key:
+    signed = bool(cfg.get("access_token"))
+    if not signed and not key:
         raise accounts.need("not signed in; run `kennet login`", "not_signed_in", "kennet login")
     orgs, credit, left = [], {}, {}
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -251,7 +250,7 @@ def cmd_whoami(a: argparse.Namespace) -> None:
             pool.submit(_key_status, key, "METAPHI_API_KEY" if env else "saved"),
             pool.submit(_key_status, cfg.get("test_api_key"), "saved"),
         )
-        if cfg.get("token"):
+        if signed:
             orgs = accounts.orgs()
             with contextlib.suppress(config.Error):
                 credit = {o["id"]: o for o in accounts.org_credits()}
@@ -260,21 +259,12 @@ def cmd_whoami(a: argparse.Namespace) -> None:
                     left[o["id"]] = accounts.available(o["id"])
         (live, refused), (test, _) = asked[0].result(), asked[1].result()
     gone = refused is not None and refused.code in errors.KEY_GONE
-    invitations = _invitations(cfg, orgs) if cfg.get("token") else []
-    invitation = invitations[0] if invitations and (live is None or refused is not None) else None
-    cfg = {k: v for k, v in cfg.items() if k != "invitation"}
-    if invitation is not None:
-        if gone:
-            live, refused = None, None
-    elif gone and cfg.get("token") and not env:
-        refused.message = (
-            "this machine's key was replaced by a sign-in elsewhere; run `kennet login`"
-            if orgs
-            else "this machine's key no longer works and you're not in an organization; run `kennet login` to see why"
-        )
+    invitations = _invitations() if signed else []
+    if gone and signed and not env:
+        refused.message = "this machine's key was replaced by a sign-in elsewhere; run `kennet login`"
     got = {
-        "email": cfg.get("email") if cfg.get("token") else None,
-        "org": cfg.get("org") if cfg.get("token") else None,
+        "email": cfg.get("email") if signed else None,
+        "org": cfg.get("org") if signed else None,
         "organizations": [
             {
                 "id": o["id"],
@@ -312,12 +302,7 @@ def cmd_whoami(a: argparse.Namespace) -> None:
     lines.append(
         f"key:    {live['hint']} ({live['source']}): {said.get(live['status'], live['status'])}"
         if live
-        else "key:    none"
-        + (
-            ""
-            if invitation or cfg.get("no_api_key_code") == "removed"
-            else f" ({cfg.get('no_api_key') or 'run `kennet login`'})"
-        )
+        else f"key:    none ({cfg.get('no_api_key') or 'run `kennet login`'})"
     )
     if test:
         lines.append(f"test:   {test['hint']}: {said.get(test['status'], test['status'])}")
@@ -326,7 +311,7 @@ def cmd_whoami(a: argparse.Namespace) -> None:
         return
     if not a.json:
         print("\n".join(lines))
-    error = refused or accounts.no_key(cfg, fresh=invitation)
+    error = refused or accounts.no_key(cfg)
     error.context = {**error.context, **got}
     raise error
 
@@ -442,7 +427,8 @@ def _codeval_signin(a: argparse.Namespace, say: Callable[[str], None], stream: I
         started = accounts.pending()
         if started is None:
             started = accounts.device_start()
-            config.save({**config.load(), accounts.PENDING: started})
+            with config.edit() as cfg:
+                cfg[accounts.PENDING] = started
         say("")
         code = palette.paint(started["user_code"], "accent", stream, bold=True)
         say(f"To send, sign in at {started['url']} with code {code}")
@@ -1211,12 +1197,7 @@ def cmd_org_join(a: argparse.Namespace) -> None:
 
 
 def _my_org(a: argparse.Namespace) -> str:
-    if a.org:
-        return a.org
-    theirs = accounts.orgs()
-    if not theirs:
-        raise accounts.need("you are in no organization", "no_organization", "kennet org create")
-    return theirs[0]["id"]
+    return a.org or accounts.first_org()
 
 
 def cmd_org_domain(a: argparse.Namespace) -> None:

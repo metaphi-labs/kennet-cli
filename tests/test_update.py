@@ -110,7 +110,7 @@ def test_versions_are_read_strictly():
 
 @respx.mock
 def test_426_is_upgrade_required_in_the_clis_own_words(capsys):
-    config.save({"token": "tok"})
+    config.save({"access_token": "tok"})
     respx.get(f"{A}/keys/orgs").respond(
         426,
         json={"detail": {"code": "upgrade_required", "message": "anything the server says", "min_version": "0.2.0"}},

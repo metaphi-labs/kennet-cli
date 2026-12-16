@@ -91,7 +91,6 @@ It asks the servers, and asks the service whether each key works: `key.status` a
 
   | `reason` | Means | What to do |
   | --- | --- | --- |
-  | `no_organization` | The user is in no organization. | Ask whether their company already uses Kennet. If it does, an owner or admin there adds them (`kennet org members add`, step 7), then `kennet login --json`. If not, ask what theirs is called and make it: `kennet org create "Acme Robotics" --json`. They own it. `"access": "pending"`: Metaphi AI approves it, and the user is mailed; stop until they say it came, then `kennet login --json`. `"access": "active"`: run that now. |
   | `awaiting_approval` | Their organization waits for Metaphi AI to approve it. | Tell the user they are mailed when it is; then `kennet login --json`. Nothing else clears it. |
   | `no_keys_yet` | The organization was just made or approved. | `kennet login --json` once. |
   | `no_access` | Their organization holds no access to this yet. | Tell the user to ask their Metaphi AI contact, then stop. |
@@ -102,8 +101,6 @@ It asks the servers, and asks the service whether each key works: `key.status` a
   | `not_offered` | That access cannot be asked for; the message lists what can. | Ask again for one it lists, or tell the user to contact Metaphi AI. |
   | `already_held` | Their organization holds it already. | Nothing to do; run `kennet login` if the key lacks it. |
   | `service_account` | The sign-in is a service account, not a person. | A service account's key is made in the console and set as `METAPHI_API_KEY`; a person signs in as themselves (step 2). |
-  | `invitation_pending` | An organization has invited the user and they have not accepted. `invitation` beside `error` names it (`org`, `org_name`, `role`, `expires`). | Ask the user whether to join it; on yes, run `error.next_step`, `kennet org join <org> --json` (step 7). Never make an organization while an invitation waits. |
-  | `removed` | An owner or admin took the user out of their organization. | Only an owner of that organization can add them back: tell the user so, with the message, and stop. `error.next_step` is null. |
 
   Any other `reason`, or none: run `kennet login --json` once (a signed-in machine opens no browser); if it ends in
   `no_api_key` again, tell the user the message as it is, and stop.
@@ -298,7 +295,7 @@ token`), `registry_login_failed` (the client refused; its reason is in the messa
 
 ## 7. Your organization's members and keys
 
-An organization that invited the user (`reason` `invitation_pending`, or `invitation` in `whoami`) is joined with:
+An organization that invited the user (`invitations` in `whoami`) is joined with:
 
 ```sh
 kennet org join acme --json        # or the invitation's id: kennet org join inv_... --json
