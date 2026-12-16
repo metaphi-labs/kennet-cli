@@ -111,7 +111,7 @@ def _read_file() -> dict[str, Any]:
     return cfg
 
 
-CREDENTIALS = ("api_key", "test_api_key", "access_token", "refresh_token")
+CREDENTIALS = ("refresh_token", "access_token", "api_key", "test_api_key")  # the refresh token written first
 SERVICE = "kennet"
 FILE, KEYRING = "file", "keyring"
 STORE = "credentials_store"  # in config.json: where the credentials live
@@ -153,10 +153,15 @@ def _unaskable() -> str | None:
     return None
 
 
-def _first_store() -> str:
-    """Where a sign-in's credentials go when none are kept yet: `METAPHI_CREDENTIALS_STORE`, or `auto`'s choice."""
+def first_store() -> str:
+    """Where a sign-in's credentials go when none are kept yet: `METAPHI_CREDENTIALS_STORE`, or `auto`'s choice. A
+    sign-in asks before it opens a session, so a keyring that cannot be read back stops it before any token exists."""
     chosen = os.environ.get("METAPHI_CREDENTIALS_STORE", "").strip().lower() or "auto"
-    if chosen in (FILE, KEYRING):
+    if chosen == FILE:
+        return chosen
+    if chosen == KEYRING:
+        if why := _unaskable():
+            raise Error(f"METAPHI_CREDENTIALS_STORE=keyring, but {why}; unlock it, or use file or auto")
         return chosen
     if chosen != "auto":
         raise Error(f"METAPHI_CREDENTIALS_STORE is {chosen!r}; use file, keyring or auto")
@@ -177,8 +182,10 @@ def _from_keyring() -> dict[str, str]:
     except Exception as e:  # noqa: BLE001 - a backend that refused: said, never read as signed out
         why = str(e) or type(e).__name__
     raise Error(
-        f"kennet's sign-in is in the keyring, which cannot be read now ({why}); unlock it or run kennet at a terminal, "
-        f"or start over: delete {path()} and run `METAPHI_CREDENTIALS_STORE=file kennet login`"
+        f"kennet's sign-in is in the keyring, which cannot be read now ({why}); unlock it, or run kennet at a "
+        f"terminal, and retry, or `kennet logout` there. With no keyring to come back to, delete {path()} and sign "
+        "in with "
+        "METAPHI_CREDENTIALS_STORE=file; the sign-in it held lapses on the server with its refresh token"
     )
 
 
@@ -197,17 +204,20 @@ def _put(held: dict[str, str]) -> None:
 def load() -> dict[str, Any]:
     """config.json with the credentials from where it says they live. A bearer from before sessions (`token`) is
     renamed the access token, in place."""
-    with locked():
-        cfg = _read_file()
-        if cfg.pop(STORE, None) == KEYRING:
-            cfg.update(_from_keyring())
-        if "token" in cfg:
-            cfg.setdefault("access_token", cfg.pop("token"))
-            save(cfg)
-        return cfg
+    cfg = _read_file()
+    if "token" in cfg:
+        with locked():
+            cfg = _read_file()
+            if "token" in cfg:
+                cfg.setdefault("access_token", cfg.pop("token"))
+                _write_file(cfg)
+    if cfg.pop(STORE, None) == KEYRING:
+        cfg.update(_from_keyring())
+    return cfg
 
 
-_lock = threading.RLock()
+_lock = threading.RLock()  # one thread at a time holds the flock below
+_fd: int | None = None
 _local = threading.local()
 
 
@@ -219,20 +229,26 @@ def editing() -> bool:
 @contextlib.contextmanager
 def locked() -> Iterator[None]:
     """The directory's lock, held across processes (flock) and threads; re-entrant within one thread."""
+    global _fd
     with _lock:
-        if getattr(_local, "fd", None) is not None:
+        if _fd is not None:
             yield
             return
-        _local.fd = os.open(_dir() / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            _fd = os.open(_dir() / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:
+            raise Error(
+                f"cannot write {home()} ({e.strerror or e}); set METAPHI_HOME to a directory kennet may write"
+            ) from None
         try:
             with contextlib.suppress(ImportError):  # Windows: no flock; the thread lock is all there is
                 import fcntl
 
-                fcntl.flock(_local.fd, fcntl.LOCK_EX)
+                fcntl.flock(_fd, fcntl.LOCK_EX)
             yield
         finally:
-            os.close(_local.fd)
-            _local.fd = None
+            os.close(_fd)
+            _fd = None
 
 
 @contextlib.contextmanager
@@ -276,19 +292,16 @@ def _write_file(cfg: dict[str, Any]) -> None:
 
 def save(cfg: dict[str, Any]) -> None:
     """Write the configuration, its credentials where config.json says they live, or, with none kept yet, where
-    `_first_store` chooses. With no credential left, it names no store again."""
+    `first_store` chooses. With no credential left, it names no store again."""
     cfg = {k: v for k, v in cfg.items() if k != STORE}
     held = {k: str(cfg.pop(k)) for k in CREDENTIALS if cfg.get(k)}
     for k in CREDENTIALS:
         cfg.pop(k, None)
     with locked():
-        try:
-            kept = _read_file()
-        except Error:  # a file not ours to read (corrupt, a link elsewhere): replaced, naming no store
-            kept = {}
+        kept = _read_file()
         where = kept.get(STORE) or (FILE if any(k in kept for k in (*CREDENTIALS, "token")) else None)
         if where is None and held:
-            where = _first_store()
+            where = first_store()
         if where == KEYRING:
             _put(held)
         else:

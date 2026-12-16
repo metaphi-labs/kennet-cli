@@ -144,10 +144,10 @@ def test_the_file_is_600_in_a_700_directory_and_written_whole(home):
 def test_save_replaces_a_symlink_instead_of_writing_through_it(home):
     config.home().mkdir(mode=0o700, parents=True)
     target = home / "elsewhere"
-    target.write_text("keep")
+    target.write_text("{}")
     config.path().symlink_to(target)
-    config.save({"token": "t"})
-    assert target.read_text() == "keep" and not config.path().is_symlink()
+    config.save({"access_token": "t"})
+    assert target.read_text() == "{}" and not config.path().is_symlink()
 
 
 @pytest.mark.parametrize("text", ["{not json", "[1, 2]"])
@@ -241,21 +241,36 @@ def test_auto_picks_the_keyring_only_on_a_linux_terminal_that_can_read_it(home, 
     ):
         monkeypatch.setattr(config.sys, "platform", platform)
         monkeypatch.setattr(config.sys, "stdin", type("In", (), {"isatty": lambda self, t=tty: t})())
-        assert config._first_store() == store, (platform, tty)
+        assert config.first_store() == store, (platform, tty)
     monkeypatch.setattr(config, "_unaskable", lambda: "the keyring is locked")
-    assert config._first_store() == "file"
+    assert config.first_store() == "file"
     monkeypatch.setenv("METAPHI_CREDENTIALS_STORE", "keyring")
-    assert config._first_store() == "keyring"
+    with pytest.raises(config.Error, match="the keyring is locked"):
+        config.first_store()
+    monkeypatch.setattr(config, "_unaskable", lambda: None)
+    assert config.first_store() == "keyring"
 
 
 def test_a_bearer_from_before_sessions_becomes_the_access_token_in_place(home):
     config._write_file({"token": "old90", "api_key": "mai_sk_k"})
     assert config.load() == {"access_token": "old90", "api_key": "mai_sk_k"}
-    assert json.loads(config.path().read_text()) == {
-        "access_token": "old90",
-        "api_key": "mai_sk_k",
-        "credentials_store": "file",
-    }
+    assert json.loads(config.path().read_text()) == {"access_token": "old90", "api_key": "mai_sk_k"}
+
+
+def test_a_keyring_asked_for_that_cannot_be_read_back_stops_the_sign_in_before_it_opens(home, monkeypatch):
+    monkeypatch.setenv("METAPHI_CREDENTIALS_STORE", "keyring")
+    monkeypatch.setattr(config, "_unaskable", lambda: "there is no keyring")
+    with pytest.raises(config.Error, match="there is no keyring"):
+        accounts.device_start()
+
+
+def test_a_home_kennet_cannot_write_is_read_only_and_an_env_key_still_works(home, monkeypatch, capsys):
+    config.home().mkdir(mode=0o500, parents=True)
+    monkeypatch.setenv("METAPHI_API_KEY", "mai_sk_env")
+    assert config.load() == {} and config.api_key() == "mai_sk_env"
+    with pytest.raises(config.Error, match="set METAPHI_HOME"):
+        config.save({"email": "a@x.test"})
+    config.home().chmod(0o700)
 
 
 def test_every_change_to_the_configuration_is_made_under_one_lock(home):

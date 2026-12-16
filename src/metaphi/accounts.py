@@ -288,19 +288,16 @@ def _ended(held: dict[str, Any]) -> None:
             h.post("/logout", headers={"authorization": f"Bearer {held['access_token']}"})
 
 
-def _forget(*names: str) -> dict[str, Any]:
-    """Forget the sign-in here (`SESSION` and `names`), and give what it held."""
-    with config.edit() as cfg:
-        held = {k: cfg.pop(k, None) for k in (*SESSION, *names)}
-    return held
-
-
 def _opened(answer: dict[str, Any]) -> dict[str, Any]:
     """The session a token endpoint opened: the one held before is forgotten and ended (its keys with it), then this
     one is kept, and the organization's keys are asked for on it."""
-    _ended(_forget())
     with config.edit() as cfg:
+        held = {k: cfg.pop(k, None) for k in SESSION}
+        if cfg.pop("api_key_from", None) == "login":  # the keys it handed go with it on the server
+            cfg.pop("api_key", None)
+        cfg.pop("test_api_key", None)
         _session(cfg, answer)
+    _ended(held)
     return _keys()
 
 
@@ -319,6 +316,7 @@ AGAIN = "Nothing was sent. Run the same command for a new code."
 def device_start() -> dict[str, Any]:
     """Start a device sign-in: the code the person enters, where, and when it expires. The keys it gives hold what
     the organization holds."""
+    config.first_store()  # a store it could not read back stops it here, before any token exists
     with _http() as h:
         r = h.post("/device/code", data={"client_id": CLIENT_ID})
     if r.status_code != 200:
@@ -438,6 +436,7 @@ def _forget_pending() -> None:
 def login(
     say: Callable[[str], None] = print, wait_s: float | None = None, device: bool | None = None
 ) -> dict[str, Any]:
+    config.first_store()
     if device or (device is None and headless()):
         return device_login(say, wait_s)
     base = config.accounts_url()
@@ -490,9 +489,11 @@ def login(
 
 def logout() -> None:
     """Sign out here, then on the server (`_ended`), whatever it answers."""
-    _ended(
-        _forget("email", "api_key", "api_key_from", "test_api_key", "org", "no_api_key", "no_api_key_code", "step_up")
-    )
+    with config.edit() as cfg:
+        held = {k: cfg.pop(k, None) for k in (*SESSION, "email", "api_key", "api_key_from", "test_api_key", "org")}
+        for k in ("no_api_key", "no_api_key_code", "step_up"):
+            cfg.pop(k, None)
+    _ended(held)
 
 
 def _person() -> dict[str, str]:
