@@ -484,8 +484,9 @@ def _batch_line(name: str, nxt: dict[str, Any]) -> str:
     return f"{name}: batch {nxt['batch']}: building and testing " + (", ".join(work) or "nothing")
 
 
-# The one thing the owner is told of the outcome, accepted or declined alike: Metaphi AI follows up by email.
-RECEIVED = "We have received your data profile. Please expect to hear back within 48 hours."
+# The one thing the owner is told of the outcome, accepted or declined alike: Metaphi AI writes only where it has a
+# licensing interest.
+RECEIVED = "You will hear back if we have a licensing interest. Thank you"
 
 
 def _test_run(a: argparse.Namespace) -> str:
